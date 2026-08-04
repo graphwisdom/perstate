@@ -1,49 +1,148 @@
 #!/usr/bin/env node
-// tests/view-render-bench.mjs — 浏览器侧 view 渲染耗时基准（需 playwright + 系统 Chrome）
-// 用法：
-//   1) 生成 HTML：bash scripts/perstate-view.sh --worktree <wt> --session-id bench --output /tmp/view.html
-//   2) 跑：node tests/view-render-bench.mjs file:///tmp/view.html
-//
-// 公平测法：等待 canvas 出现 + 图稳定可交互
-//   - sigma: FA2 同步算完，canvas 出现即稳定
-//   - vis:   等待 stabilizationIterationsDone 事件（barnesHut 异步迭代）
-//
-// 基线（headless Chrome, florian 2208 实体图）：
-//   before (vis-network, cap 1000): median 24695ms  (含 stabilization ~22s)
-//   after  (sigma.js v3,    full 2208): median 4650ms
-//   → 5.3x faster, 2.2x nodes, ~11.7x per-node
-import { chromium } from 'playwright';
+// tests/view-render-bench.mjs — 基于 window.__PERSTATE_VIEW__.ready 的浏览器渲染基准
+// 用法: node tests/view-render-bench.mjs <html-path|file-url> [--runs N]
 
-const EXEC = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const url = process.argv[2];
-const RUNS = 3;
-if (!url) { console.error('用法: node view-render-bench.mjs <url>'); process.exit(1); }
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import process from 'node:process';
+import { performance } from 'node:perf_hooks';
+import { pathToFileURL } from 'node:url';
 
-const browser = await chromium.launch({ headless: true, executablePath: EXEC });
-const times = [];
-for (let i = 0; i < RUNS; i++) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  const page = await ctx.newPage();
-  const t0 = Date.now();
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => {
-    const g = document.getElementById('graph');
-    return g && g.querySelector('canvas');
-  }, { timeout: 120000 });
-  // wait for layout to stabilize
-  await page.evaluate(() => new Promise((resolve) => {
-    const g = document.getElementById('graph');
-    if (g.dataset.engine === 'sigma') { resolve(); return; }
-    if (typeof network !== 'undefined' && network.on) {
-      network.on('stabilizationIterationsDone', resolve);
-      if (network.physics && !network.physics.physicsEnabled) resolve();
-    } else { resolve(); }
-  }));
-  const t1 = Date.now();
-  times.push(t1 - t0);
-  console.log(`run${i+1}: ${t1 - t0}ms`);
-  await ctx.close();
+process.env.PLAYWRIGHT_BROWSERS_PATH ||= '0';
+const { chromium } = await import('playwright');
+
+function usage(message) {
+  if (message) console.error(message);
+  console.error('用法: node tests/view-render-bench.mjs <html-path|file-url> [--runs N]');
+  process.exit(1);
 }
-times.sort((a, b) => a - b);
-console.log(`=> min=${times[0]}ms median=${times[Math.floor(RUNS / 2)]}ms`);
-await browser.close();
+
+function parsePositiveInteger(value, name) {
+  if (!/^\d+$/.test(String(value)) || Number(value) < 1) usage(`${name} 必须是正整数`);
+  return Number(value);
+}
+
+function percentile(values, percent) {
+  const sorted = [...values].sort((left, right) => left - right);
+  const index = Math.max(0, Math.ceil(percent / 100 * sorted.length) - 1);
+  return sorted[index];
+}
+
+function round(value) {
+  return Math.round(value * 10) / 10;
+}
+
+const args = process.argv.slice(2);
+let input = '';
+let runs = parsePositiveInteger(process.env.PERSTATE_VIEW_BENCH_RUNS || '3', 'PERSTATE_VIEW_BENCH_RUNS');
+for (let index = 0; index < args.length; index++) {
+  const argument = args[index];
+  if (argument === '--runs') {
+    if (index + 1 >= args.length) usage('--runs 缺少值');
+    runs = parsePositiveInteger(args[++index], '--runs');
+  } else if (!input) {
+    input = argument;
+  } else {
+    usage(`未知参数: ${argument}`);
+  }
+}
+if (!input) usage();
+
+const url = /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(input)
+  ? input
+  : pathToFileURL(path.resolve(input)).href;
+const timeout = parsePositiveInteger(process.env.PERSTATE_VIEW_TIMEOUT_MS || '180000', 'PERSTATE_VIEW_TIMEOUT_MS');
+const browser = await chromium.launch({
+  headless: true,
+  args: ['--enable-webgl', '--ignore-gpu-blocklist', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+});
+const samples = [];
+
+try {
+  for (let run = 1; run <= runs; run++) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(timeout);
+    const diagnostics = [];
+    page.on('pageerror', (error) => diagnostics.push(`pageerror: ${error.stack || error.message}`));
+    page.on('console', (message) => {
+      if (message.type() === 'error') diagnostics.push(`console.error: ${message.text()}`);
+    });
+    page.on('requestfailed', (request) => {
+      diagnostics.push(`requestfailed: ${request.url()} (${request.failure()?.errorText || 'unknown'})`);
+    });
+
+    const started = performance.now();
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    await page.waitForFunction(() => Boolean(window.__PERSTATE_VIEW__?.ready), undefined, { timeout });
+    await page.evaluate(async () => {
+      await window.__PERSTATE_VIEW__.ready;
+      return true;
+    });
+    const totalMs = round(performance.now() - started);
+    const snapshot = await page.evaluate(() => {
+      const view = window.__PERSTATE_VIEW__;
+      return {
+        engine: view.engine,
+        nodes: view.graph.order,
+        edges: view.graph.size,
+        stats: view.stats,
+      };
+    });
+
+    assert.equal(snapshot.engine, 'sigma');
+    assert.equal(snapshot.stats.nodes, snapshot.nodes);
+    assert.equal(snapshot.stats.edges, snapshot.edges);
+    assert.equal(snapshot.stats.error, null);
+    assert.equal(snapshot.stats.partial, false);
+    assert.ok(Number.isFinite(snapshot.stats.layoutMs));
+    assert.ok(Number.isInteger(snapshot.stats.overlapPairs));
+    assert.deepEqual(diagnostics, [], diagnostics.join('\n'));
+
+    samples.push({
+      run,
+      totalMs,
+      nodes: snapshot.nodes,
+      edges: snapshot.edges,
+      layoutMs: snapshot.stats.layoutMs,
+      overlapPairs: snapshot.stats.overlapPairs,
+      partial: snapshot.stats.partial,
+    });
+    console.error(`run ${run}/${runs}: total=${totalMs}ms layout=${snapshot.stats.layoutMs}ms nodes=${snapshot.nodes} edges=${snapshot.edges} overlap=${snapshot.stats.overlapPairs}`);
+    await context.close();
+  }
+} finally {
+  await browser.close();
+}
+
+const nodeCounts = new Set(samples.map((sample) => sample.nodes));
+const edgeCounts = new Set(samples.map((sample) => sample.edges));
+assert.equal(nodeCounts.size, 1, '各轮节点数不一致');
+assert.equal(edgeCounts.size, 1, '各轮边数不一致');
+
+const totalSamples = samples.map((sample) => sample.totalMs);
+const layoutSamples = samples.map((sample) => sample.layoutMs);
+const overlapSamples = samples.map((sample) => sample.overlapPairs);
+const report = {
+  url,
+  engine: 'sigma',
+  runs,
+  samples,
+  timingMs: {
+    samples: totalSamples,
+    p50: percentile(totalSamples, 50),
+    p95: percentile(totalSamples, 95),
+  },
+  nodes: samples[0].nodes,
+  edges: samples[0].edges,
+  layoutMs: {
+    samples: layoutSamples,
+    p50: percentile(layoutSamples, 50),
+    p95: percentile(layoutSamples, 95),
+  },
+  overlapPairs: {
+    samples: overlapSamples,
+    max: Math.max(...overlapSamples),
+  },
+};
+console.log(JSON.stringify(report, null, 2));
