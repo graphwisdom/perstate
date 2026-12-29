@@ -9,21 +9,21 @@ description: >-
 
 ## 命令体系
 
-所有操作统一为 `/perstate` 前缀。脚本位于 skill 安装目录的 `scripts/` 下。
+所有操作统一为 `/perstate` 前缀。`$SKILL_DIR` 表示本文件所在的技能安装目录。每次执行时请替换为实际绝对路径并保留引号，不要假设环境变量已设置。ClawHub 安装时可能不保留执行权限，因此一律用 `bash` 调用脚本，无需 `chmod`。
 
 > Agent 收到 skill 内容 + args 后，将 args 映射到下表对应命令执行。
 
 | 命令 | 用途 | 脚本调用 |
 |------|------|----------|
-| `/perstate` | 状态检查（无副作用，查看配置完整性和会话绑定，引导 init） | `scripts/perstate-info.sh --status --session-id <id>` |
-| `/perstate init` | 初始化配置（Agent 会引导用户提供仓库地址和分支名） | `scripts/perstate-init.sh [--repo <url>] [--branch <branch>]` |
-| `/perstate save [内容]` | 写入记忆（扫描上下文或按指定内容写入。创建/更新/删除由 Agent 根据语义判断） | `scripts/perstate-prepare.sh --session-id <id>` → 知识加工 → `scripts/perstate-commit.sh --session-id <id>` |
-| `/perstate search <关键词>` | 召回记忆（单点、多跳、子图、自然语言） | `scripts/perstate-search.sh --session-id <id> <关键词>`（fast path：`--read` 模式跳过同步，grep -RErIn 批量扫描） |
-| `/perstate info` | 记忆统计（实体数、关系数、最近提交） | `scripts/perstate-info.sh --session-id <id>` |
-| `/perstate view` | 在浏览器渲染只读 Sigma 记忆图谱 | `scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open] [--no-clusters]` |
-| `/perstate fork <name>` | 基于当前分支 fork 新分支并重新绑定 | `scripts/perstate-fork.sh --name <name> --session-id <id>` |
-| `/perstate switch <branch>` | 切换当前会话绑定的分支 | `scripts/perstate-switch.sh --name <branch> --session-id <id>` |
-| `/perstate prune [Nd]` | 清理过期会话绑定、worktree 和无效分支（先预览再确认执行） | `scripts/perstate-prune.sh <days>d [--session-id <id>] [--execute]` |
+| `/perstate` | 状态检查（无副作用，查看配置完整性和会话绑定，引导 init） | `bash "$SKILL_DIR/scripts/perstate-info.sh" --status --session-id <id>` |
+| `/perstate init` | 初始化配置（Agent 会引导用户提供仓库地址和分支名） | `bash "$SKILL_DIR/scripts/perstate-init.sh" [--repo <url>] [--branch <branch>]` |
+| `/perstate save [内容]` | 写入记忆（扫描上下文或按指定内容写入。创建/更新/删除由 Agent 根据语义判断） | `bash "$SKILL_DIR/scripts/perstate-prepare.sh" --session-id <id>` → 知识加工 → `bash "$SKILL_DIR/scripts/perstate-commit.sh" --session-id <id>` |
+| `/perstate search <关键词>` | 召回记忆（单点、多跳、子图、自然语言） | `bash "$SKILL_DIR/scripts/perstate-search.sh" --session-id <id> <关键词>`（fast path：`--read` 模式跳过同步，grep -RErIn 批量扫描） |
+| `/perstate info` | 记忆统计（实体数、关系数、最近提交） | `bash "$SKILL_DIR/scripts/perstate-info.sh" --session-id <id>` |
+| `/perstate view` | 在浏览器渲染只读 Sigma 记忆图谱 | `bash "$SKILL_DIR/scripts/perstate-view.sh" --session-id <id> [--output <path>] [--no-open] [--no-clusters]` |
+| `/perstate fork <name>` | 基于当前分支 fork 新分支并重新绑定 | `bash "$SKILL_DIR/scripts/perstate-fork.sh" --name <name> --session-id <id>` |
+| `/perstate switch <branch>` | 切换当前会话绑定的分支 | `bash "$SKILL_DIR/scripts/perstate-switch.sh" --name <branch> --session-id <id>` |
+| `/perstate prune [Nd]` | 清理过期会话绑定、worktree 和无效分支（先预览再确认执行） | `bash "$SKILL_DIR/scripts/perstate-prune.sh" <days>d [--session-id <id>] [--execute]` |
 
 > Agent 调用脚本时必须传 `--session-id <id>`，**不要用 `--worktree` 绕过会话绑定**。未绑定的会话必须先走会话绑定流程。session ID 来源：CC 用会话 UUID，Kimi Code 用 session 路径 ID，其他平台用会话标识或 `date +%s`。不要用 `$$` 或 `basename "$PWD"` 构造。
 
@@ -41,7 +41,7 @@ description: >-
      - 用户选 SSH/本地/HTTPS 后通过 Other 输入具体地址；选 main 直接确认
 2. **Agent 执行脚本**（传 `--yes` 跳过脚本内的交互确认，因为 Agent 已在步骤 1 确认过）：
    ```bash
-   scripts/perstate-init.sh --repo <url> --branch <branch> --yes
+   bash "$SKILL_DIR/scripts/perstate-init.sh" --repo <url> --branch <branch> --yes
    ```
    首次需 `--repo`；后续可省略（从 config 读取默认值）。
 3. 脚本自动完成：检查 git → 检查 repo 协议（非 SSH 给安全警告）→ 写入配置 → clone 仓库 → 创建 worktree → 创建初始结构 → 提交推送
@@ -63,7 +63,7 @@ description: >-
 ### 场景 1：首次安装（config 不存在）
 
 检查系统提示词是否指定了 `perstate repo: <url>`：
-- **已指定** → 直接 `scripts/perstate-init.sh --repo <url> --branch <perstate branch 或 main> --yes`，完成后继续原命令
+- **已指定** → 直接 `bash "$SKILL_DIR/scripts/perstate-init.sh" --repo <url> --branch <perstate branch 或 main> --yes`，完成后继续原命令
 - **未指定** → 用 AskUserQuestion 收集 repo+branch（同"初始化"步骤 1），执行 init 后继续原命令
 
 ### 场景 2：会话首次绑定（config 存在，session 未绑定）
@@ -101,14 +101,14 @@ SESSION_BRANCH=$(grep -A1 "^  <session-id>:" ~/.perstate/config.yml | grep "bran
 ### 所有场景完成后：准备 worktree + 同步
 
 会话绑定确定 branch 后：
-- **save/search**：Agent 手动执行 prepare → `cd "$(scripts/perstate-prepare.sh --session-id <id>)"`
-- **info/view/fork/switch**：脚本内部已自动调 prepare.sh，直接调用即可
+- **save/search**：Agent 手动执行 prepare → `cd "$(bash "$SKILL_DIR/scripts/perstate-prepare.sh" --session-id <id>)"`
+- **info/view/fork/switch**：按命令表使用 `bash` 调用相应脚本，无需单独执行 prepare。
 
 `perstate-prepare.sh` 自动完成：worktree 创建/复用 + `git fetch origin` + `git pull --ff-only`，确保本地分支与远程一致。
 
 > **同步缓存（性能）**：`prepare.sh` 按 `<repo>__<branch>` 在 `~/.perstate/.sync/` 缓存上次同步时间戳。缓存窗口内（写 60s / 读 300s）完全跳过 `git fetch` + `git pull`——一次 save 紧接 search 可零网络往返。标志：`--read`（读模式，更长窗口）、`--no-sync`（完全跳过网络）、`--force-sync`（忽略缓存）、`--sync-window <秒>`（自定义窗口）。
 
-> **内容索引（大规模检索）**：`perstate-index.sh` 在 `~/.perstate/.index/<repo>__<branch>.content` 构建临时内容索引——所有实体/关系文件内容拼成单流。`search` 和 `info` 在索引 fresh（按 git HEAD 自动检测）时使用索引，而非用 `grep -r` 扫描 40 万+ 文件。100k 实体 / 300k 关系：search 从 ~120s（`grep -r`）降到 ~5s（索引 awk 扫描），24x 提升。索引是临时缓存，非知识图谱数据源——仅在重建失败时回退 `grep -r`。**自动刷新**：索引缺失或过期（HEAD 不匹配）时 `search`/`info` 自动重建，用户无需手动维护。显式重建用 `scripts/perstate-index.sh --worktree <path> --rebuild`。
+> **内容索引（大规模检索）**：`perstate-index.sh` 在 `~/.perstate/.index/<repo>__<branch>.content` 构建临时内容索引——所有实体/关系文件内容拼成单流。`search` 和 `info` 在索引 fresh（按 git HEAD 自动检测）时使用索引，而非用 `grep -r` 扫描 40 万+ 文件。100k 实体 / 300k 关系：search 从 ~120s（`grep -r`）降到 ~5s（索引 awk 扫描），24x 提升。索引是临时缓存，非知识图谱数据源——仅在重建失败时回退 `grep -r`。**自动刷新**：索引缺失或过期（HEAD 不匹配）时 `search`/`info` 自动重建，用户无需手动维护。显式重建用 `bash "$SKILL_DIR/scripts/perstate-index.sh" --worktree <path> --rebuild`。
 
 ---
 
@@ -240,7 +240,7 @@ mkdir -p entities/<from>/<type>
 ### 4. 提交
 
 ```bash
-scripts/perstate-commit.sh --message "perstate: <summary>" --session-id <session-id>
+bash "$SKILL_DIR/scripts/perstate-commit.sh" --message "perstate: <summary>" --session-id <session-id>
 ```
 
 **以上步骤必须在同一 turn 内同步完成。绝不跨 turn 拆分准备和提交。**

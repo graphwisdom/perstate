@@ -9,21 +9,21 @@ description: >-
 
 ## Commands
 
-All operations use the `/perstate` prefix. Scripts are in the skill's `scripts/` directory.
+All operations use the `/perstate` prefix. In every command, substitute the absolute directory containing this `SKILL.md` for `$SKILL_DIR`, keeping the quotes. Do not assume the variable is already set. Always invoke the scripts with `bash`: ClawHub may not preserve executable bits, and no `chmod` is needed.
 
 > Agent receives skill content + args, maps args to the corresponding command below.
 
 | Command | Purpose | Script |
 |---------|---------|--------|
-| `/perstate` | Status check (no side effects, shows config completeness and session binding, guides init) | `scripts/perstate-info.sh --status --session-id <id>` |
-| `/perstate init` | Initialize config (Agent guides user to provide repo URL and branch name) | `scripts/perstate-init.sh [--repo <url>] [--branch <branch>]` |
-| `/perstate save [content]` | Write memory (scan context or write specified content. Create/update/delete determined by Agent from semantics) | `scripts/perstate-prepare.sh --session-id <id>` → knowledge processing → `scripts/perstate-commit.sh --session-id <id>` |
-| `/perstate search <keyword>` | Recall memory (single-point, multi-hop, subgraph, natural language) | `scripts/perstate-search.sh --session-id <id> <keyword>` (fast path: `--read` mode skips sync, grep -RErIn batch scan) |
-| `/perstate info` | Memory statistics (entity count, relation count, recent commits) | `scripts/perstate-info.sh --session-id <id>` |
-| `/perstate view` | Render a read-only Sigma graph in browser | `scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open] [--no-clusters]` |
-| `/perstate fork <name>` | Fork new branch from current and rebind | `scripts/perstate-fork.sh --name <name> --session-id <id>` |
-| `/perstate switch <branch>` | Switch current session's bound branch | `scripts/perstate-switch.sh --name <branch> --session-id <id>` |
-| `/perstate prune [Nd]` | Clean expired session bindings, worktrees, and invalid branches (preview then confirm) | `scripts/perstate-prune.sh <days>d [--session-id <id>] [--execute]` |
+| `/perstate` | Status check (no side effects, shows config completeness and session binding, guides init) | `bash "$SKILL_DIR/scripts/perstate-info.sh" --status --session-id <id>` |
+| `/perstate init` | Initialize config (Agent guides user to provide repo URL and branch name) | `bash "$SKILL_DIR/scripts/perstate-init.sh" [--repo <url>] [--branch <branch>]` |
+| `/perstate save [content]` | Write memory (scan context or write specified content. Create/update/delete determined by Agent from semantics) | `bash "$SKILL_DIR/scripts/perstate-prepare.sh" --session-id <id>` → knowledge processing → `bash "$SKILL_DIR/scripts/perstate-commit.sh" --session-id <id>` |
+| `/perstate search <keyword>` | Recall memory (single-point, multi-hop, subgraph, natural language) | `bash "$SKILL_DIR/scripts/perstate-search.sh" --session-id <id> <keyword>` (fast path: `--read` mode skips sync, grep -RErIn batch scan) |
+| `/perstate info` | Memory statistics (entity count, relation count, recent commits) | `bash "$SKILL_DIR/scripts/perstate-info.sh" --session-id <id>` |
+| `/perstate view` | Render a read-only Sigma graph in browser | `bash "$SKILL_DIR/scripts/perstate-view.sh" --session-id <id> [--output <path>] [--no-open] [--no-clusters]` |
+| `/perstate fork <name>` | Fork new branch from current and rebind | `bash "$SKILL_DIR/scripts/perstate-fork.sh" --name <name> --session-id <id>` |
+| `/perstate switch <branch>` | Switch current session's bound branch | `bash "$SKILL_DIR/scripts/perstate-switch.sh" --name <branch> --session-id <id>` |
+| `/perstate prune [Nd]` | Clean expired session bindings, worktrees, and invalid branches (preview then confirm) | `bash "$SKILL_DIR/scripts/perstate-prune.sh" <days>d [--session-id <id>] [--execute]` |
 
 > Agent must always pass `--session-id <id>` when calling scripts, **do not use `--worktree` to bypass session binding**. Unbound sessions must go through the session binding flow first. Session ID source: CC uses session UUID, Kimi Code uses session path ID, other platforms use session identifier or `date +%s`. Do not use `$$` or `basename "$PWD"`.
 
@@ -40,7 +40,7 @@ Flow when user runs `/perstate init`:
      - **Branch name**: options `main` (default) / custom + Other for custom input
 2. **Agent executes script** (pass `--yes` to skip script's interactive confirmation, since Agent already confirmed in step 1):
    ```bash
-   scripts/perstate-init.sh --repo <url> --branch <branch> --yes
+   bash "$SKILL_DIR/scripts/perstate-init.sh" --repo <url> --branch <branch> --yes
    ```
 3. Script auto-completes: check git → check repo protocol (non-SSH gives security warning) → write config → clone repo → create worktree → create initial structure → commit & push
 
@@ -61,7 +61,7 @@ Flow when user runs `/perstate init`:
 ### Scenario 1: First install (config doesn't exist)
 
 Check if system prompt specifies `perstate repo: <url>`:
-- **Specified** → run `scripts/perstate-init.sh --repo <url> --branch <perstate branch or main> --yes`, continue with original command after init
+- **Specified** → run `bash "$SKILL_DIR/scripts/perstate-init.sh" --repo <url> --branch <perstate branch or main> --yes`, continue with original command after init
 - **Not specified** → collect repo+branch in current interaction (same as "Initialization" step 1), run init, continue with original command
 
 ### Scenario 2: First binding (config exists, session unbound)
@@ -99,15 +99,15 @@ SESSION_BRANCH=$(grep -A1 "^  <session-id>:" ~/.perstate/config.yml | grep "bran
 ### After all scenarios: prepare worktree + sync
 
 Once branch is determined:
-- **save/search**: Agent manually runs prepare → `cd "$(scripts/perstate-prepare.sh --session-id <id>)"`
-- **info/view/fork/switch**: scripts internally call prepare.sh, just call the script directly
-- **search (fast path)**: `scripts/perstate-search.sh --session-id <id> <keyword>` — internally calls prepare with `--read` mode, uses grep batch scan + reverse/multi-hop traversal
+- **save/search**: Agent manually runs prepare → `cd "$(bash "$SKILL_DIR/scripts/perstate-prepare.sh" --session-id <id>)"`
+- **info/view/fork/switch**: use `bash` as shown in the command table. No separate prepare step is needed.
+- **search (fast path)**: `bash "$SKILL_DIR/scripts/perstate-search.sh" --session-id <id> <keyword>` — internally calls prepare with `--read` mode, uses grep batch scan + reverse/multi-hop traversal
 
 `perstate-prepare.sh` auto-completes: worktree create/reuse + `git fetch origin` + `git pull --ff-only`, ensuring local branch is in sync with remote.
 
 > **Sync cache (performance)**: `prepare.sh` caches the last sync timestamp per `<repo>__<branch>` in `~/.perstate/.sync/`. Within the cache window (60s for writes, 300s for reads), `git fetch` + `git pull` are skipped entirely — a single `save` followed by `search` makes zero network round trips. Flags: `--read` (read mode, longer window), `--no-sync` (skip network entirely), `--force-sync` (ignore cache), `--sync-window <sec>` (custom window).
 
-> **Content index (large-scale search)**: `perstate-index.sh` builds a transient content index at `~/.perstate/.index/<repo>__<branch>.content` — all entity/relation file contents concatenated into a single stream. `search` and `info` use this index when fresh (auto-detected via git HEAD) instead of scanning 400k+ files with `grep -r`. At 100k entities / 300k relations: search drops from ~120s (`grep -r`) to ~5s (index awk scan), a 24x improvement. The index is a transient cache, not the knowledge graph data source — falls back to `grep -r` only if rebuild fails. **Auto-refresh**: `search`/`info` rebuild the index automatically when absent or stale (HEAD mismatch) — users never need to maintain it manually. Rebuild explicitly with `scripts/perstate-index.sh --worktree <path> --rebuild`.
+> **Content index (large-scale search)**: `perstate-index.sh` builds a transient content index at `~/.perstate/.index/<repo>__<branch>.content` — all entity/relation file contents concatenated into a single stream. `search` and `info` use this index when fresh (auto-detected via git HEAD) instead of scanning 400k+ files with `grep -r`. At 100k entities / 300k relations: search drops from ~120s (`grep -r`) to ~5s (index awk scan), a 24x improvement. The index is a transient cache, not the knowledge graph data source — falls back to `grep -r` only if rebuild fails. **Auto-refresh**: `search`/`info` rebuild the index automatically when absent or stale (HEAD mismatch) — users never need to maintain it manually. Rebuild explicitly with `bash "$SKILL_DIR/scripts/perstate-index.sh" --worktree <path> --rebuild`.
 
 ---
 
@@ -231,7 +231,7 @@ Follow templates in "File Formats" section, replacing `<placeholders>` with actu
 ### 4. Commit
 
 ```bash
-scripts/perstate-commit.sh --message "perstate: <summary>" --session-id <session-id>
+bash "$SKILL_DIR/scripts/perstate-commit.sh" --message "perstate: <summary>" --session-id <session-id>
 ```
 
 **All steps must complete synchronously within one turn. Never split prepare and commit across turns.**
@@ -240,7 +240,7 @@ scripts/perstate-commit.sh --message "perstate: <summary>" --session-id <session
 
 ## Query Patterns (`/perstate search`)
 
-> Prefer the dedicated `scripts/perstate-search.sh` for fast keyword/reverse/multi-hop queries. It uses `--read` mode (skips network sync) and batch `grep -RErIn` scan. For ad-hoc shell queries, prepare the worktree first then use the commands below.
+> Prefer the dedicated `bash "$SKILL_DIR/scripts/perstate-search.sh"` for fast keyword/reverse/multi-hop queries. It uses `--read` mode (skips network sync) and batch `grep -RErIn` scan. For ad-hoc shell queries, prepare the worktree first then use the commands below.
 
 **Basic queries:**
 ```bash

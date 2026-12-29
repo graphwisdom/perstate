@@ -27,7 +27,7 @@ npx skills add graphwisdom/perstate
 
 ```bash
 npm i -g clawhub
-clawhub install fanzhidongyzby/perstate
+clawhub install @fanzhidongyzby/perstate
 ```
 
 或手动克隆：
@@ -35,6 +35,8 @@ clawhub install fanzhidongyzby/perstate
 ```bash
 git clone git@github.com:graphwisdom/perstate.git ~/.agents/skills/perstate
 ```
+
+ClawHub 安装后可能不保留脚本执行权限。`/perstate` 命令不变，无需 `chmod`。手动运行时，请从安装目录用 Bash 调用，例如 `bash scripts/perstate-info.sh --status`。在其他目录中，请将 `$SKILL_DIR` 设为包含 `SKILL.md` 的绝对路径。
 
 ---
 
@@ -179,7 +181,7 @@ SESSION_BRANCH=$(grep -A1 "^  <session-id>:" ~/.perstate/config.yml | grep "bran
 ### Sigma View 生产契约
 
 ```bash
-scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open] [--no-clusters]
+bash scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open] [--no-clusters]
 ```
 
 - **仅 Sigma**：浏览器端没有 vis-network 回退。生成的 `file://` 页面以 `target=es2020` 从 `https://esm.sh` 导入 `sigma@3.0.3`、`sigma@3.0.3/rendering`、`graphology@0.25.4`，仅在布局需要时加载 `graphology-layout-forceatlas2@0.10.1`。因此模块缓存未命中时，需要浏览器能联网访问 esm.sh 且支持 WebGL。
@@ -220,6 +222,7 @@ view 性能应分成两种不同口径：
 ```bash
 # shell 正确性：search/reverse/multi-hop/info 与 inert Base64 payload fixtures
 bash tests/test-correctness.sh
+bash tests/test-clawhub-install.sh
 
 # 浏览器成功路径、安全预览/交互，以及确定性的 2,208 节点 gate
 npm ci
@@ -275,7 +278,7 @@ GitHub Actions 并非“每次 push”都运行：`.github/workflows/ci.yml` 仅
 | 创建 worktree | `git worktree add <repo-dir>/<branch> <branch>` |
 | 移除 worktree | `git worktree remove <repo-dir>/<branch>` |
 | 清理过期 worktree | `git worktree prune` |
-| 提交并推送 | `scripts/perstate-commit.sh --message "..." --session-id <id>` |
+| 提交并推送 | `bash "$SKILL_DIR/scripts/perstate-commit.sh" --message "..." --session-id <id>` |
 
 ---
 
