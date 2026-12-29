@@ -11,92 +11,115 @@ WORKTREE=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PERSTATE_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)/scripts"
 
-# 解析参数
-while [[ $# -gt 0 ]]; do
+while [ "$#" -gt 0 ]; do
   case "$1" in
     --worktree) WORKTREE="$2"; shift 2 ;;
     --) shift; break ;;
     [0-9]*) SCALES+=("$1"); shift ;;
-    *) shift ;;
+    *) echo "未知参数: $1" >&2; exit 1 ;;
   esac
 done
 
-if [ ${#SCALES[@]} -eq 0 ]; then
+if [ "${#SCALES[@]}" -eq 0 ]; then
   SCALES=(100 1000 5000)
 fi
 
-# 结果收集
-RESULTS_FILE="$(mktemp)"
-echo '{"benchmarks":[' > "$RESULTS_FILE"
+BENCH_ROOT=$(mktemp -d)
+trap 'rm -rf "$BENCH_ROOT"' EXIT
+# search/info 会写入 ~/.perstate/.index，基准不得读写真实用户的索引。
+export HOME="$BENCH_ROOT/home"
+mkdir -p "$HOME"
+RESULTS_FILE="$BENCH_ROOT/results.json"
+printf '{"benchmarks":[' > "$RESULTS_FILE"
 FIRST=1
 
+# macOS Python < 3.10 的 perf_counter 起点是进程私有的，必须在同一进程内计时。
 bench_time() {
-  # 用 /usr/bin/time 测量墙钟时间，输出秒
-  # 注意：丢弃被测命令的 stdout/stderr，只取计时数值，避免 banner/统计输出污染 JSON
-  local start end
-  start=$(date +%s.%N 2>/dev/null || gdate +%s.%N 2>/dev/null || python3 -c "import time;print(time.time())")
-  "$@" >/dev/null 2>&1
-  end=$(date +%s.%N 2>/dev/null || gdate +%s.%N 2>/dev/null || python3 -c "import time;print(time.time())")
-  python3 -c "print(f'{$end - $start:.3f}')"
+  python3 -c '
+import subprocess, sys, time
+with open(sys.argv[1], "wb") as output:
+    start = time.perf_counter()
+    subprocess.run(sys.argv[2:], stdout=output, check=True)
+    print(f"{time.perf_counter() - start:.6f}")
+' "$@"
+}
+
+decode_view_nodes() {
+  python3 - "$1" <<'PY'
+import base64
+import json
+import re
+import sys
+
+html = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(
+    r'<script\s+type="text/plain"\s+id="graph-data">(.*?)</script>',
+    html,
+    flags=re.DOTALL,
+)
+if not match:
+    raise SystemExit("graph-data payload not found")
+encoded = re.sub(r"\s+", "", match.group(1))
+payload = json.loads(base64.b64decode(encoded, validate=True).decode("utf-8", errors="strict"))
+node_count = len(payload["nodes"])
+if payload["meta"]["nodes"]["rendered"] != node_count:
+    raise SystemExit("payload node count disagrees with metadata")
+if set(payload["contents"]["nodes"]) != {node["id"] for node in payload["nodes"]}:
+    raise SystemExit("payload node contents are incomplete")
+print(node_count)
+PY
 }
 
 run_scale() {
   local scale="$1"
-  local tmp_dir
-  tmp_dir=$(mktemp -d)
-  local graph_dir="$tmp_dir/graph-$scale"
-  
+  local tmp_dir graph_dir entity_count relation_count
+  local search_time beacon_search_time beacon_found beacon_expected
+  local info_time view_time view_nodes save_time recall
+
+  tmp_dir=$(mktemp -d "$BENCH_ROOT/scale.XXXXXXXX")
+  graph_dir="$tmp_dir/graph-$scale"
+
   echo "  生成 $scale 实体的合成图谱..." >&2
   bash "$SCRIPT_DIR/gen-synthetic-graph.sh" "$graph_dir" "$scale" 3 >&2
-  
-  # 初始化为 git 仓库（模拟 worktree）
-  cd "$graph_dir"
-  git init -b benchmark >&2 2>/dev/null
-  git add . >&2 2>/dev/null
-  git commit -m "init benchmark graph $scale" >&2 2>/dev/null
-  cd - >&2
-  
-  local entity_count relation_count
-  entity_count=$(find "$graph_dir/entities" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
-  relation_count=$(find "$graph_dir/entities" -name "*.md" -not -name "entity.md" 2>/dev/null | wc -l | tr -d ' ')
-  
+
+  (
+    cd "$graph_dir"
+    git init -b benchmark >/dev/null 2>&1
+    git config user.name "perstate benchmark"
+    git config user.email "perstate-benchmark@example.invalid"
+    git add .
+    git commit -m "init benchmark graph $scale" >/dev/null
+  )
+
+  entity_count=$(find "$graph_dir/entities" -maxdepth 1 -mindepth 1 -type d | wc -l | tr -d ' ')
+  relation_count=$(find "$graph_dir/entities" -name "*.md" -not -name "entity.md" | wc -l | tr -d ' ')
   echo "  实体=$entity_count 关系=$relation_count" >&2
-  
-  # --- Bench 1: search（关键词检索） ---
+
   echo "  [bench] search..." >&2
-  local search_time
-  search_time=$(bench_time bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
-    --worktree "$graph_dir" --session-id bench "benchmark" --limit 20 2>/dev/null || echo "0")
-  
-  # --- Bench 2: search beacon（召回率验证用唯一标记） ---
+  search_time=$(bench_time /dev/null bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
+    --worktree "$graph_dir" --session-id bench "benchmark" --limit 20)
+
   echo "  [bench] search beacon..." >&2
-  beacon_start=$(python3 -c "import time;print(time.time())")
-  beacon_result=$(bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
-    --worktree "$graph_dir" --session-id bench "SEARCHBEACON" --limit 500 2>/dev/null || true)
-  beacon_end=$(python3 -c "import time;print(time.time())")
-  beacon_search_time=$(python3 -c "print(f'{$beacon_end - $beacon_start:.3f}')")
-  beacon_found=$(echo "$beacon_result" | grep -c "SEARCHBEACON" || echo "0")
   beacon_expected=$((scale / 10))
-  
-  # --- Bench 3: info（统计） ---
+  beacon_search_time=$(bench_time "$tmp_dir/beacons.txt" bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
+    --worktree "$graph_dir" --session-id bench "SEARCHBEACON" --limit "$scale")
+  beacon_found=$(awk '/^[[:space:]]*SEARCHBEACON-[0-9]+ / { seen[$1]=1 } END { for (id in seen) count++; print count + 0 }' "$tmp_dir/beacons.txt")
+
   echo "  [bench] info..." >&2
-  local info_time
-  info_time=$(bench_time bash "$PERSTATE_SCRIPTS/perstate-info.sh" \
-    --worktree "$graph_dir" --session-id bench 2>/dev/null || echo "0")
-  
-  # --- Bench 4: view（图谱生成，不打开浏览器） ---
+  info_time=$(bench_time /dev/null bash "$PERSTATE_SCRIPTS/perstate-info.sh" \
+    --worktree "$graph_dir" --session-id bench)
+
   echo "  [bench] view..." >&2
-  local view_time
-  view_time=$(bench_time bash "$PERSTATE_SCRIPTS/perstate-view.sh" \
+  view_time=$(bench_time /dev/null bash "$PERSTATE_SCRIPTS/perstate-view.sh" \
     --worktree "$graph_dir" --session-id bench \
-    --output "$tmp_dir/view-$scale.html" 2>/dev/null || echo "0")
-  
-  # --- Bench 5: save 模拟（prepare + 写入 + commit，不含网络） ---
+    --output "$tmp_dir/view-$scale.html" --no-open)
+  view_nodes=$(decode_view_nodes "$tmp_dir/view-$scale.html")
+
   echo "  [bench] save (local commit only, no network)..." >&2
-  # 写入一个新实体
-  save_time=$(python3 -c "import time;print(time.time())")
+  save_time=$(bench_time /dev/null bash -eu -s -- "$graph_dir" <<'SAVE'
+  graph_dir=$1
   mkdir -p "$graph_dir/entities/bench-test-entity/depends-on"
-  cat > "$graph_dir/entities/bench-test-entity/entity.md" << EOF
+  cat > "$graph_dir/entities/bench-test-entity/entity.md" <<'EOF'
 ---
 id: bench-test-entity
 label: Benchmark Test Entity
@@ -107,7 +130,7 @@ updated_at: 2026-07-18
 ## Overview
 Test entity for save benchmark.
 EOF
-  cat > "$graph_dir/entities/bench-test-entity/depends-on/syn-entity-1.md" << EOF
+  cat > "$graph_dir/entities/bench-test-entity/depends-on/syn-entity-1.md" <<'EOF'
 ---
 from: bench-test-entity
 to: syn-entity-1
@@ -117,42 +140,42 @@ valid_until: null
 ## Insight
 Benchmark test relation.
 EOF
-  cd "$graph_dir"
-  git add -A >&2 2>/dev/null
-  git commit -m "bench: save test" >&2 2>/dev/null
-  cd - >&2
-  save_end=$(python3 -c "import time;print(time.time())")
-  save_time=$(python3 -c "print(f'{$save_end - $save_time:.3f}')")
-  
-  # 召回率
-  local recall="1.0"
+  git -C "$graph_dir" add -A
+  git -C "$graph_dir" commit -m "bench: save test"
+SAVE
+  )
+
+  recall="1.0"
   if [ "$beacon_expected" -gt 0 ]; then
     recall=$(python3 -c "print(f'{min($beacon_found / $beacon_expected, 1.0):.2f}')")
   fi
-  
-  # 输出 JSON
-  [ "$FIRST" -eq 1 ] || echo "," >> "$RESULTS_FILE"
-  FIRST=0
-  cat >> "$RESULTS_FILE" << JSON
-  {"scale":$scale,"entities":$entity_count,"relations":$relation_count,
-   "search_sec":$search_time,
-   "search_beacon_sec":$beacon_search_time,"beacon_found":$beacon_found,"beacon_expected":$beacon_expected,"recall":$recall,
-   "info_sec":$info_time,
-   "view_sec":$view_time,
-   "save_local_sec":$save_time}
+
+  if [ "$FIRST" -eq 1 ]; then
+    FIRST=0
+  else
+    printf ',' >> "$RESULTS_FILE"
+  fi
+  cat >> "$RESULTS_FILE" <<JSON
+{"scale":$scale,"entities":$entity_count,"relations":$relation_count,
+ "search_sec":$search_time,
+ "search_beacon_sec":$beacon_search_time,"beacon_found":$beacon_found,"beacon_expected":$beacon_expected,"recall":$recall,
+ "info_sec":$info_time,
+ "view_sec":$view_time,"view_nodes":$view_nodes,
+ "save_local_sec":$save_time}
 JSON
-  
-  # 清理
+
   rm -rf "$tmp_dir"
 }
 
 echo "perstate 性能基准测试" >&2
 echo "======================" >&2
+if [ -n "$WORKTREE" ]; then
+  echo "提示: --worktree 当前仅保留兼容，基准仍为每个 scale 生成隔离图谱。" >&2
+fi
 for scale in "${SCALES[@]}"; do
   echo "Scale: $scale 实体" >&2
   run_scale "$scale"
 done
 
-echo "]}" >> "$RESULTS_FILE"
+printf ']}' >> "$RESULTS_FILE"
 cat "$RESULTS_FILE"
-rm -f "$RESULTS_FILE"

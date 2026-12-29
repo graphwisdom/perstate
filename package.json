@@ -1,0 +1,14 @@
+{
+  "name": "perstate-view-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "install:view-browser": "PLAYWRIGHT_BROWSERS_PATH=0 playwright install chromium",
+    "test:view-smoke": "node tests/view-browser-smoke.mjs --mode small",
+    "test:view-gate": "node tests/view-browser-smoke.mjs --mode gate",
+    "bench:view": "node tests/view-render-bench.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.54.1"
+  }
+}

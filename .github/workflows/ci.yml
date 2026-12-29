@@ -3,21 +3,40 @@ name: CI
 on:
   push:
     branches: [master, main]
-    paths-ignore: ['**/*.md', 'LICENSE']
+    paths-ignore:
+      - 'README*.md'
+      - LICENSE
   pull_request:
     branches: [master, main]
-    paths-ignore: ['**/*.md', 'LICENSE']
+    paths-ignore:
+      - 'README*.md'
+      - LICENSE
+
+env:
+  GIT_AUTHOR_NAME: perstate-ci
+  GIT_AUTHOR_EMAIL: perstate-ci@example.invalid
+  GIT_COMMITTER_NAME: perstate-ci
+  GIT_COMMITTER_EMAIL: perstate-ci@example.invalid
 
 jobs:
   syntax-check:
-    name: Shell Syntax Check
+    name: Shell and JavaScript Syntax Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
       - name: Check all scripts for syntax errors
         run: |
-          for s in scripts/*.sh tests/*.sh; do
-            bash -n "$s" && echo "OK: $s" || { echo "SYNTAX ERROR: $s"; exit 1; }
+          set -euo pipefail
+          for script in scripts/*.sh tests/*.sh; do
+            bash -n "$script"
+            echo "OK: $script"
+          done
+          for module in scripts/*.js tests/*.mjs; do
+            node --check "$module"
+            echo "OK: $module"
           done
 
   correctness:
@@ -27,8 +46,27 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run correctness test suite
         run: |
+          set -euo pipefail
           chmod +x tests/*.sh scripts/*.sh
           bash tests/test-correctness.sh
+
+  browser-smoke:
+    name: Playwright Chromium file Smoke
+    # Playwright 1.54.1 has no Chromium dependency manifest for Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Install Playwright Chromium
+        run: npm run install:view-browser -- --with-deps
+      - name: Check default dark clusters, previews and the 2208-node standard layout
+        run: node tests/view-browser-smoke.mjs --mode all
 
   benchmark:
     name: Performance Benchmark
@@ -38,22 +76,56 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run performance benchmarks
         run: |
+          set -euo pipefail
+          results="$RUNNER_TEMP/bench-results.json"
           chmod +x tests/*.sh scripts/*.sh
-          bash tests/benchmark-perf.sh 100 1000 > /tmp/bench-results.json
-          cat /tmp/bench-results.json
-          # Verify search < 10s and save < 60s targets
-          python3 -c "
-import json, sys
-with open('/tmp/bench-results.json') as f:
-    data = json.load(f)
-for b in data['benchmarks']:
-    scale = b['scale']
-    if b['search_sec'] > 10:
-        print(f'FAIL: search at scale {scale} took {b[\"search_sec\"]}s (>10s)')
-        sys.exit(1)
-    if b['save_local_sec'] > 60:
-        print(f'FAIL: save at scale {scale} took {b[\"save_local_sec\"]}s (>60s)')
-        sys.exit(1)
-    print(f'scale={scale}: search={b[\"search_sec\"]}s save={b[\"save_local_sec\"]}s view={b[\"view_sec\"]}s info={b[\"info_sec\"]}s recall={b[\"recall\"]}')
-print('All performance targets met.')
-"
+          bash tests/benchmark-perf.sh 100 1000 > "$results"
+          cat "$results"
+          python3 - "$results" <<'PY'
+          import json
+          import sys
+
+          results_path = sys.argv[1]
+          with open(results_path, encoding="utf-8") as results_file:
+              data = json.load(results_file)
+
+          benchmarks = data.get("benchmarks")
+          if not isinstance(benchmarks, list) or not benchmarks:
+              raise SystemExit("FAIL: benchmark JSON has no benchmark entries")
+
+          for benchmark in benchmarks:
+              scale = benchmark["scale"]
+              if benchmark["view_nodes"] != scale:
+                  raise SystemExit(
+                      f'FAIL: view rendered {benchmark["view_nodes"]} nodes at scale {scale}'
+                  )
+              for metric in ('search_sec', 'search_beacon_sec', 'info_sec', 'view_sec', 'save_local_sec'):
+                  if not benchmark[metric] > 0:
+                      raise SystemExit(f'FAIL: invalid {metric} at scale {scale}: {benchmark[metric]}')
+              if benchmark['beacon_found'] != benchmark['beacon_expected']:
+                  raise SystemExit(f'FAIL: incorrect beacon count at scale {scale}')
+              if benchmark["search_sec"] >= 10:
+                  raise SystemExit(
+                      f'FAIL: search at scale {scale} took {benchmark["search_sec"]}s (>=10s)'
+                  )
+              if benchmark["save_local_sec"] >= 60:
+                  raise SystemExit(
+                      f'FAIL: save at scale {scale} took {benchmark["save_local_sec"]}s (>=60s)'
+                  )
+              print(
+                  f'scale={scale}: search={benchmark["search_sec"]}s '
+                  f'save={benchmark["save_local_sec"]}s '
+                  f'view={benchmark["view_sec"]}s '
+                  f'view_nodes={benchmark["view_nodes"]} '
+                  f'info={benchmark["info_sec"]}s recall={benchmark["recall"]}'
+              )
+
+          print("All performance and view-node targets met.")
+          PY
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: ${{ runner.temp }}/bench-results.json
+          if-no-files-found: error
