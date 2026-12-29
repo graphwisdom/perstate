@@ -47,8 +47,9 @@ jobs:
       - name: Run correctness test suite
         run: |
           set -euo pipefail
-          chmod +x tests/*.sh scripts/*.sh
           bash tests/test-correctness.sh
+      - name: Check ClawHub install without executable bits
+        run: bash tests/test-clawhub-install.sh
 
   browser-smoke:
     name: Playwright Chromium file Smoke
@@ -78,7 +79,6 @@ jobs:
         run: |
           set -euo pipefail
           results="$RUNNER_TEMP/bench-results.json"
-          chmod +x tests/*.sh scripts/*.sh
           bash tests/benchmark-perf.sh 100 1000 > "$results"
           cat "$results"
           python3 - "$results" <<'PY'

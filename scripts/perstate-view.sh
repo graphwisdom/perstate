@@ -84,7 +84,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -z "$WORKTREE" ] && [ -n "$SESSION_ID" ]; then
   CONFIG="$HOME/.perstate/config.yml"
   if [ -f "$CONFIG" ]; then
-    if ! WORKTREE=$("$SCRIPT_DIR/perstate-prepare.sh" --session-id "$SESSION_ID" --read); then
+    if ! WORKTREE=$(bash "$SCRIPT_DIR/perstate-prepare.sh" --session-id "$SESSION_ID" --read); then
       die "perstate-prepare.sh 执行失败"
     fi
   fi

@@ -27,7 +27,7 @@ or install via ClawHub:
 
 ```bash
 npm i -g clawhub
-clawhub install fanzhidongyzby/perstate
+clawhub install @fanzhidongyzby/perstate
 ```
 
 Or manually clone:
@@ -35,6 +35,8 @@ Or manually clone:
 ```bash
 git clone git@github.com:graphwisdom/perstate.git ~/.agents/skills/perstate
 ```
+
+ClawHub may install scripts without executable bits. The `/perstate` commands are unchanged; no `chmod` is needed. To run a script manually, use Bash from the installed skill directory, e.g. `bash scripts/perstate-info.sh --status`. From elsewhere, set `$SKILL_DIR` to the absolute directory containing `SKILL.md`.
 
 ---
 
@@ -179,7 +181,7 @@ All scripts are in the skill's `scripts/` directory.
 ### Sigma View Production Contract
 
 ```bash
-scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open] [--no-clusters]
+bash scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open] [--no-clusters]
 ```
 
 - **Sigma only**: the browser has no vis-network fallback. The generated `file://` page imports `sigma@3.0.3`, `sigma@3.0.3/rendering`, `graphology@0.25.4`, and (only when needed) `graphology-layout-forceatlas2@0.10.1` from `https://esm.sh` with `target=es2020`. It therefore needs network access to esm.sh and a WebGL-capable browser each time its module cache is cold.
@@ -220,6 +222,7 @@ Treat view performance as two different measurements:
 ```bash
 # Shell correctness: search/reverse/multi-hop/info and inert Base64 payload fixtures
 bash tests/test-correctness.sh
+bash tests/test-clawhub-install.sh
 
 # Browser success path, safe previews/interactions, and deterministic 2,208-node gate
 npm ci
@@ -273,7 +276,7 @@ The current design has natural extension points, no architecture change needed:
 | Create worktree | `git worktree add <repo-dir>/<branch> <branch>` |
 | Remove worktree | `git worktree remove <repo-dir>/<branch>` |
 | Prune stale worktrees | `git worktree prune` |
-| Commit & push | `scripts/perstate-commit.sh --message "..." --session-id <id>` |
+| Commit & push | `bash "$SKILL_DIR/scripts/perstate-commit.sh" --message "..." --session-id <id>` |
 
 ---
 
