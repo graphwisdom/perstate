@@ -72,7 +72,7 @@ function layoutClusters(graph, ids, Graph, forceAtlas2) {
   const groups = findCommunities(graph, ids);
   const count = groups.filter(group => group.length > 1).length;
   // Bound the pairwise center simulation. Isolates are not communities.
-  if (count < 2 || count > 96) return null;
+  if (count < 2 || count > 128) return null;
   const modules = groups.slice(0, count).map((members, index) => {
     const points = members.map(id => graph.getNodeAttributes(id));
     const x = points.reduce((sum, p) => sum + p.x, 0) / points.length;

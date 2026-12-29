@@ -157,17 +157,32 @@ function createClusterFixture(graphDir) {
   return { name: 'clusters', nodes, legalEdges, skippedEdges: 0 };
 }
 
+function createBoundaryFixture(graphDir, { name, count }) {
+  // Each disconnected pair forms exactly one community. The isolate must not
+  // push the 128-pair case over the limit.
+  const nodes = ['isolated'], legalEdges = [];
+  for (let i = 0; i < count; i++) {
+    const from = `left-${i}`, to = `right-${i}`;
+    nodes.push(from, to);
+    const edge = `entities/${from}/links/pair.md`;
+    legalEdges.push(edge);
+    writeFile(path.join(graphDir, edge), edgeDocument(from, to, 'pair', 'Pair.'));
+  }
+  for (const id of nodes) writeFile(path.join(graphDir, 'entities', id, 'entity.md'), entityDocument(id, id, 'concept', 'Node.'));
+  return { name, count, nodes, legalEdges, skippedEdges: 0 };
+}
+
 async function renderFixture(root, fixture) {
   const graphDir = path.join(root, `${fixture.name}-graph`);
   const htmlPath = path.join(root, `${fixture.name}-view.html`);
   const create = { small: createSmallFixture, gate: createGateFixture, clusters: createClusterFixture };
-  const expected = create[fixture.name](graphDir);
+  const expected = fixture.count ? createBoundaryFixture(graphDir, fixture) : create[fixture.name](graphDir);
   await execFileAsync('bash', [
     VIEW_SCRIPT,
     '--worktree', graphDir,
     '--session-id', `smoke-${fixture.name}`,
     '--output', htmlPath,
-    ...(fixture.name === 'clusters' ? [] : ['--no-clusters']),
+    ...(['small', 'gate'].includes(fixture.name) ? ['--no-clusters'] : []),
     '--no-open',
   ], { maxBuffer: 10 * 1024 * 1024 });
   return { graphDir, htmlPath, expected };
@@ -531,7 +546,16 @@ async function runFixture(browser, rendered, timeout) {
   assert.equal(snapshot.overlaps, 0);
   assert.equal(snapshot.statusHidden, true);
 
-  if (rendered.expected.name === 'clusters') {
+  if (rendered.expected.count) {
+    const clustered = rendered.expected.count === 128;
+    assert.equal(snapshot.stats.communities, clustered ? 128 : undefined);
+    assert.equal(snapshot.stats.unassigned, clustered ? 1 : undefined);
+    assert.equal(await page.locator('html.night').count(), 1);
+    assert.equal(await page.locator('#legend button').count(), clustered ? 8 : 0);
+    const assigned = await page.evaluate(() => window.__PERSTATE_VIEW__.graph.filterNodes((id, data) => data.community != null).length);
+    assert.equal(assigned, clustered ? 256 : 0);
+    await checkLabels(page, rendered.expected.name);
+  } else if (rendered.expected.name === 'clusters') {
     await checkClusters(page, snapshot.stats);
   } else {
     assert.equal(snapshot.stats.communities, undefined);
@@ -564,6 +588,9 @@ async function runFixture(browser, rendered, timeout) {
 
 const options = parseArguments();
 const fixtures = options.mode === 'all' ? [{ name: 'small' }, { name: 'gate' }, { name: 'clusters' }] : [{ name: options.mode }];
+if (options.mode === 'all' || options.mode === 'clusters') {
+  fixtures.push({ name: 'at-limit', count: 128 }, { name: 'above-limit', count: 129 });
+}
 const timeout = Number(process.env.PERSTATE_VIEW_TIMEOUT_MS || (options.mode === 'small' ? 120000 : 240000));
 assert.ok(Number.isInteger(timeout) && timeout > 0, 'PERSTATE_VIEW_TIMEOUT_MS 必须是正整数');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'perstate-view-smoke-'));
