@@ -1,6 +1,6 @@
 #!/bin/bash
 # perstate-view.sh — 在浏览器渲染只读 Sigma 记忆图谱
-# 用法: perstate-view.sh [--session-id <id>] [--worktree <path>] [--output <path>] [--no-open]
+# 用法: perstate-view.sh [--session-id <id>] [--worktree <path>] [--output <path>] [--no-open] [--clusters | --no-clusters]
 # 依赖: bash、awk、find、sort、xargs、base64；浏览器运行时从 esm.sh 加载固定版本 ESM
 
 set -euo pipefail
@@ -10,15 +10,18 @@ WORKTREE=""
 SESSION_ID=""
 OUTPUT=""
 OPEN_BROWSER=true
+CLUSTERS=true
 
 usage() {
   cat <<'EOF'
-用法: perstate-view.sh [--session-id <id>] [--worktree <path>] [--output <path>] [--no-open]
+用法: perstate-view.sh [--session-id <id>] [--worktree <path>] [--output <path>] [--no-open] [--clusters | --no-clusters]
 
   --session-id <id>  使用已绑定的会话
   --worktree <path>  指定 worktree（必须同时提供 --session-id）
   --output <path>    输出 HTML 路径；默认使用 mktemp 随机路径
   --no-open          只生成 HTML，不打开浏览器
+  --clusters         深色星团视图，按连接关系划分社群（默认）
+  --no-clusters      跳过社群划分，使用浅色标准布局
 
 默认最多渲染 50000 个节点和 250000 条关系；扫描计数仍覆盖全部文件。
 可用 PERSTATE_VIEW_MAX_NODES / PERSTATE_VIEW_MAX_EDGES 覆盖上限。
@@ -50,6 +53,14 @@ while [ "$#" -gt 0 ]; do
       require_value "$@"
       OUTPUT="$2"
       shift 2
+      ;;
+    --clusters)
+      CLUSTERS=true
+      shift
+      ;;
+    --no-clusters)
+      CLUSTERS=false
+      shift
       ;;
     --no-open)
       OPEN_BROWSER=false
@@ -191,65 +202,140 @@ cat > "$HTML_STAGE" <<'HTML_HEAD'
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>perstate graph</title>
   <style>
-    :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    :root {
+      color-scheme: light;
+      --paper: #faf9f5; --sheet: #fffefa; --ink: #192736; --muted: #586672;
+      --rule: #dcdedb; --soft: #efefea; --accent: #ce4d27; --point: #285984;
+      --thread: #47759c; --leader: #8d9daa; --focus: #bd441c; --inverse: #ffffff;
+      --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+      --display: 'Iowan Old Style', 'Palatino Linotype', 'Songti SC', Georgia, serif;
+      --inset: clamp(22px, 3.2vw, 52px);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    :root.night {
+      color-scheme: dark;
+      --paper: #0b1120; --sheet: #111c30; --ink: #f1f4fc; --muted: #a3b1c7;
+      --rule: #2c3952; --soft: #1c2a42; --accent: #ffab6a; --point: #9dcffe;
+      --thread: #5497d7; --leader: #5e7e9e; --focus: #ffb876; --inverse: #11182a;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; overflow: hidden; color: #1f2937; background: #fff; }
-    #header { height: 68px; padding: 11px 22px; display: flex; align-items: center; justify-content: space-between; gap: 20px; color: #e5e7eb; background: linear-gradient(135deg, #111827, #172554); }
-    #header-main { min-width: 0; }
-    #header h1 { margin: 0; font-size: 18px; font-weight: 650; }
-    #branch, #counts, #layout-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #branch { margin-top: 2px; color: #a5b4c7; font-size: 11px; }
-    #counts { margin-top: 2px; color: #93a4ba; font-size: 11px; }
-    #header-side { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
-    #layout-status { max-width: 280px; color: #a5b4c7; font-size: 11px; }
-    #badge { max-width: 240px; padding: 3px 10px; overflow: hidden; color: #cbd5e1; background: rgb(255 255 255 / 10%); border-radius: 999px; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-    #graph { width: 100vw; height: calc(100vh - 68px); background: #fff; }
-    #status { position: fixed; inset: 68px 0 0; z-index: 50; display: grid; place-items: center; padding: 32px; color: #475569; background: rgb(255 255 255 / 92%); font-size: 14px; text-align: center; }
+    body { margin: 0; overflow: hidden; background: var(--paper); color: var(--ink); }
+    #graph { position: relative; width: 100vw; height: 100vh; }
+    #header, #tools, #legend, #layout-status { position: fixed; z-index: 2; }
+    .night #graph { background: radial-gradient(ellipse at 51% 48%, #11213b 0%, var(--paper) 75%); }
+    .night #graph .sigma-nodes { filter: drop-shadow(0 0 3px #57afffbd); }
+    #header, #legend, #layout-status { background: var(--paper); box-shadow: 0 0 22px 12px var(--paper); }
+    #header { top: var(--inset); left: var(--inset); max-width: min(30vw, 390px); pointer-events: none; }
+    #signature { display: flex; gap: 10px; align-items: center; font-size: 17px; font-weight: 650; letter-spacing: -.6px; }
+    #signature svg { color: var(--accent); flex: none; }
+    #badge { font: 11px var(--mono); color: var(--muted); }
+    #badge::before { content: '/'; margin-right: 10px; opacity: .6; }
+    #branch, #badge { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #branch { margin: 26px 0 8px; font: 500 clamp(28px, 2.8vw, 42px)/1.1 var(--display); letter-spacing: -.04em; }
+    #counts { color: var(--muted); font-size: 13px; line-height: 1.7; font-variant-numeric: tabular-nums; pointer-events: auto; }
+    #counts strong { color: var(--ink); font-weight: 550; }
+    #counts strong + strong::before { content: '·'; margin: 0 9px; color: var(--muted); }
+    #legend { left: var(--inset); bottom: 76px; display: grid; gap: 12px; color: var(--muted); font-size: 12px; pointer-events: none; }
+    #legend span { display: flex; gap: 10px; align-items: center; text-transform: capitalize; }
+    #legend span::before { width: 8px; height: 8px; border-radius: 50%; background: var(--color); content: ''; }
+    #legend.modules { grid-template-columns: 1fr 1fr; gap: 4px 10px; pointer-events: auto; }
+    #legend.modules :is(button,span) { display: flex; gap: 8px; align-items: center; font: 12px var(--mono); color: var(--ink); border: 0; border-radius: 5px; padding: 5px 6px; background: none; }
+    #legend.modules button::before { content: ''; width: 8px; height: 8px; background: var(--color); border-radius: 50%; box-shadow: 0 0 9px var(--color); }
+    #legend.modules button:hover, #legend.modules button:focus-visible { background: var(--soft); }
+    #legend.modules small { min-width: 24px; text-align: right; color: var(--muted); font-size: 11px; margin-left: auto; }
+    #legend.modules::before { padding: 0 0 6px 6px; content: "Modules"; text-transform: uppercase; letter-spacing: .12em; font: 10px var(--mono); color: var(--muted); grid-column: 1 / -1; }
+    #legend:empty, #legend[hidden] { display: none; }
+    #layout-status { bottom: 32px; left: var(--inset); padding-top: 10px; border-top: 1px solid var(--rule); font: 10px var(--mono); letter-spacing: .065em; text-transform: uppercase; color: var(--muted); }
+    #tools { top: var(--inset); right: var(--inset); display: flex; gap: 4px; }
+    button { color: inherit; font: inherit; cursor: pointer; }
+    #tools button, #preview-close { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--rule); background: var(--sheet); border-radius: 50%; }
+    #tools button:hover, #preview-close:hover { background: var(--soft); border-color: var(--muted); }
+    #tools button:focus-visible, #preview-close:focus-visible { outline: 2px solid var(--point); outline-offset: 3px; }
+    #theme { margin-left: 10px; }
+    .night #moon, :root:not(.night) #sun { display: none; }
+    #status { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 32px; color: var(--muted); background: var(--paper); font-size: 14px; text-align: center; }
     #status[hidden] { display: none; }
-    #status.error { color: #991b1b; background: rgb(254 242 242 / 96%); }
-    #preview { position: fixed; top: 84px; right: 16px; z-index: 100; display: none; width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 104px); padding: 20px; overflow-y: auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; box-shadow: 0 10px 36px rgb(15 23 42 / 18%); }
-    #preview.visible { display: block; }
-    #preview-close { position: absolute; top: 8px; right: 10px; width: 32px; height: 32px; padding: 0; color: #94a3b8; background: transparent; border: 0; border-radius: 5px; cursor: pointer; font-size: 20px; }
-    #preview-close:hover { color: #1f2937; background: #f1f5f9; }
-    #preview-title { margin: 0 34px 12px 0; padding-bottom: 8px; color: #111827; border-bottom: 2px solid #f1f5f9; font-size: 17px; overflow-wrap: anywhere; }
-    #preview-content { color: #334155; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
-    #preview-content h1, #preview-content h2, #preview-content h3, #preview-content h4, #preview-content h5, #preview-content h6 { margin: 18px 0 8px; color: #172554; line-height: 1.3; }
-    #preview-content h1 { font-size: 18px; } #preview-content h2 { font-size: 16px; } #preview-content h3 { font-size: 14px; }
+    #status.error { color: var(--accent); }
+    #preview { position: fixed; top: calc(var(--inset) + 62px); right: var(--inset); z-index: 3; display: none; width: min(352px, 38vw); max-height: calc(100vh - var(--inset) * 2 - 62px); padding: 24px; overflow: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; }
+    #preview.visible { display: block; box-shadow: 0 8px 36px rgb(0 0 0 / 7%); }
+    #preview.left { left: var(--inset); right: auto; }
+    #preview-close { position: absolute; top: 16px; right: 16px; width: 28px; height: 28px; color: var(--muted); border: none; background: var(--soft); font-size: 18px; }
+    #preview-kind { margin: 0 30px 0 0; color: var(--muted); font: 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; overflow-wrap: anywhere; }
+    #preview-kind::before { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--color); content: ''; }
+    #preview-title { margin: 14px 0 22px; font: 500 27px/1.15 var(--display); letter-spacing: -.03em; overflow-wrap: anywhere; }
+    #preview-content { font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+    #preview-content :is(h1,h2,h3,h4,h5,h6) { margin: 22px 0 8px; font-size: 14px; font-weight: 650; line-height: 1.3; }
     #preview-content p { margin: 8px 0; white-space: pre-wrap; }
-    #preview-content ul, #preview-content ol { margin: 8px 0; padding-left: 24px; }
-    #preview-content pre { padding: 10px 12px; overflow-x: auto; background: #f1f5f9; border-radius: 6px; white-space: pre-wrap; }
-    #preview-content code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    .meta-table { width: 100%; margin-bottom: 14px; border-collapse: collapse; font-size: 12px; }
-    .meta-table td { padding: 4px 7px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
-    .meta-key { width: 96px; color: #64748b; font-weight: 600; white-space: nowrap; }
-    .meta-value { color: #334155; white-space: pre-wrap; }
-    .body-section { padding-top: 4px; border-top: 1px solid #e5e7eb; }
-    .empty { color: #94a3b8; font-style: italic; }
-    .relationship-list { margin: 0 0 14px; padding: 10px 10px 10px 28px; background: #f8fafc; border-radius: 6px; }
-    .relationship-list button { padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-decoration: underline; }
-    .relationship-list .selected { color: #172554; font-weight: 700; }
-    #legend { position: fixed; left: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 12px; color: #334155; background: rgb(255 255 255 / 90%); font-size: 12px; pointer-events: none; }
-    #legend span::before { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 50%; background: var(--color); content: ""; }
-    .relationship-id { color: #64748b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+    #preview-content ul, #preview-content ol { margin: 8px 0; padding-left: 20px; }
+    #preview-content pre { padding: 10px 12px; overflow-x: auto; background: var(--soft); border-radius: 6px; white-space: pre-wrap; }
+    #preview-content code, .relationship-id { font: 11px var(--mono); }
+    .meta-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+    .meta-table td { padding: 5px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+    .meta-key { width: 88px; color: var(--muted); overflow-wrap: anywhere; }
+    .meta-value { white-space: pre-wrap; }
+    .empty, .relationship-id { color: var(--muted); }
+    .relationship-list { padding: 10px; background: var(--soft); border-radius: 6px; }
+    .relationship-list button { padding: 2px 0; border: 0; background: none; text-decoration: underline; }
+    .relationship-list .selected { font-weight: 700; }
+    @media (min-width: 1080px) {
+      #graph:has(~ #preview.visible.docked) { width: calc(100% - 390px); }
+      #graph:has(~ #preview.visible.docked.left) { margin-left: auto; }
+    }
+    @media (min-width: 761px) {
+      #preview.below { top: auto; bottom: var(--inset); }
+      body:has(#preview.visible.left) :is(#branch, #counts) { display: none; }
+      body:has(#preview.visible) #legend { display: none; }
+    }
+    @media (max-width: 760px) {
+      :root { --inset: 16px; }
+      #header { max-width: calc(100% - 178px); }
+      #signature { font-size: 14px; gap: 5px; }
+      #signature svg { width: 19px; height: 19px; }
+      #branch { margin: 9px 0 3px; font-size: 22px; }
+      #counts { width: max-content; max-width: calc(100vw - 32px); font-size: 11px; }
+      #badge, #layout-status { display: none; }
+      #tools button { width: 30px; height: 30px; }
+      #theme { margin-left: 2px; }
+      #legend { left: 12px; right: 12px; bottom: 14px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 14px; font-size: 11px; }
+      #legend span { gap: 5px; }
+      #legend.modules { gap: 3px 5px; }
+      #legend.modules :is(button,span) { gap: 4px; padding: 8px 4px; font-size: 11px; }
+      #legend.modules small, #legend.modules::before { display: none; }
+      #graph { margin-top: 116px; height: calc(100vh - 178px); min-height: 100px; }
+      #preview, #preview.left { top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; max-height: calc(43vh - 12px); padding: 18px; }
+      #preview.above { top: 110px; bottom: auto; max-height: calc((100vh - 178px) * .44); }
+    }
   </style>
 </head>
 <body>
   <header id="header">
-    <div id="header-main">
-      <h1>perstate</h1>
-      <div id="branch"></div>
-      <div id="counts"></div>
+    <div id="signature">
+      <svg width="26" height="26" viewBox="-15 -15 30 30" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+        <ellipse rx="6" ry="13.5"/><ellipse rx="6" ry="13.5" transform="rotate(60)"/><ellipse rx="6" ry="13.5" transform="rotate(120)"/>
+        <circle r="2" fill="currentColor" stroke="none"/>
+      </svg>perstate<span id="badge"></span>
     </div>
-    <div id="header-side">
-      <div id="layout-status">initializing</div>
-      <div id="badge"></div>
-    </div>
+    <h1 id="branch"></h1>
+    <div id="counts"></div>
   </header>
+  <nav id="tools" aria-label="View controls">
+    <button id="zoom-out" type="button" title="Zoom out" aria-label="Zoom out"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h12"/></svg></button>
+    <button id="zoom-in" type="button" title="Zoom in" aria-label="Zoom in"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 8h12M8 2v12"/></svg></button>
+    <button id="fit" type="button" title="Reset view" aria-label="Reset view"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button>
+    <button id="theme" type="button" title="Night view" aria-label="Night view" aria-pressed="false">
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+        <path id="moon" d="M17.3 12.1A7.8 7.8 0 0 1 7.9 2.7a7.6 7.6 0 1 0 9.4 9.4Z"/>
+        <g id="sun"><circle cx="10" cy="10" r="4"/><path d="M10 0v3m0 14v3M0 10h3m14 0h3M3 3l2 2m10 10 2 2M3 17l2-2M15 5l2-2"/></g>
+      </svg>
+    </button>
+  </nav>
   <main id="graph" aria-label="Knowledge graph"></main>
+  <div id="layout-status"></div>
   <div id="legend" aria-label="Entity types"></div>
   <div id="status" role="status" aria-live="polite">Decoding graph data…</div>
   <aside id="preview" aria-label="Graph item preview">
     <button id="preview-close" type="button" aria-label="Close preview">×</button>
+    <div id="preview-kind"></div>
     <h2 id="preview-title"></h2>
     <div id="preview-content"></div>
   </aside>
@@ -261,6 +347,12 @@ LC_ALL=C VIEW_TMP="$TMP_ROOT" VIEW_BRANCH="$BRANCH" VIEW_BADGE="$BADGE" \
 cat >> "$HTML_STAGE" <<'HTML_BODY'
   </script>
   <script type="module">
+HTML_BODY
+if [ "$CLUSTERS" = true ]; then
+  cat "$SCRIPT_DIR/perstate-view-clusters.js" >> "$HTML_STAGE"
+fi
+cat "$SCRIPT_DIR/perstate-view-labels.js" >> "$HTML_STAGE"
+cat >> "$HTML_STAGE" <<'HTML_BODY'
     const graphContainer = document.getElementById("graph");
     const statusElement = document.getElementById("status");
     const branchElement = document.getElementById("branch");
@@ -291,6 +383,7 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
         partial: false,
         layoutMs: 0,
         overlapPairs: 0,
+        visibleLabels: 0,
         error: null,
       },
     };
@@ -437,9 +530,13 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
     }
 
     function forceAtlasSettings(nodeCount) {
-      if (nodeCount <= 500) return { gravity: 0.8, scalingRatio: 15, slowDown: 1, barnesHutOptimize: nodeCount > 200, barnesHutTheta: 0.5, adjustSizes: true };
-      if (nodeCount <= 2500) return { gravity: 0.3, scalingRatio: 40, slowDown: 2, barnesHutOptimize: true, barnesHutTheta: 0.6, adjustSizes: true };
-      return { gravity: 0.08, scalingRatio: 90, slowDown: 3, barnesHutOptimize: true, barnesHutTheta: 0.8, adjustSizes: true };
+      // Keep CSS dot radii out of the physics. Resolve collisions in a separate
+      // pass so local attraction, not synthetic repulsion, determines structure.
+      return {
+        gravity: 0.04, scalingRatio: 15, strongGravityMode: true,
+        slowDown: nodeCount <= 500 ? 1 : nodeCount <= 2500 ? 2 : 3,
+        barnesHutOptimize: nodeCount > 200, barnesHutTheta: nodeCount > 2500 ? 0.8 : 0.6,
+      };
     }
 
     function collisionGeometry(graph, ids) {
@@ -494,9 +591,8 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
       return pairs;
     }
 
-    const stagePadding = 30;
     function separateCollisions(graph, ids) {
-      if (ids.length < 2) return;
+      if (ids.length < 2) return 1;
       const { positions, cellSize, unitsPerPixel } = collisionGeometry(graph, ids);
       const maxRounds = ids.length > 20000 ? 16 : ids.length > 10000 ? 24 : ids.length > 5000 ? 40 : 72;
       for (let round = 0; round < maxRounds; round++) {
@@ -518,22 +614,21 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
         }
       }
 
-      // Sigma fits the *final* bounding box to the short side of the stage,
-      // while node sizes are CSS pixels. Keep the two sets of radii in sync.
-      const span = Math.min(graphContainer.clientWidth, graphContainer.clientHeight) - 2 * stagePadding;
+      // Remember the stage length needed to preserve separation. Keep the
+      // base radii intact so resizing back to desktop restores them exactly.
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const { x, y } of positions) {
+      for (const { id, x, y } of positions) {
+        graph.mergeNodeAttributes(id, { x, y });
         minX = Math.min(minX, x); maxX = Math.max(maxX, x);
         minY = Math.min(minY, y); maxY = Math.max(maxY, y);
       }
-      const scale = Math.min(1, Math.max(span, 1) * unitsPerPixel / Math.max(maxX - minX, maxY - minY));
-      for (const { id, x, y, size } of positions) graph.mergeNodeAttributes(id, { x, y, size: size * scale });
+      return Math.max(maxX - minX, maxY - minY, 1) / unitsPerPixel;
     }
 
     function screenOverlaps(graph, renderer) {
       let maxRadius = 0;
       const points = graph.mapNodes((id, attributes) => {
-        const radius = renderer.scaleSize(attributes.size);
+        const radius = renderer.scaleSize(renderer.getNodeDisplayData(id).size);
         maxRadius = Math.max(maxRadius, radius);
         return { ...renderer.graphToViewport(attributes), radius };
       });
@@ -541,13 +636,26 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
     }
 
     const groupColors = new Map([
-      ["domain", "#d25158"], ["concept", "#257de0"], ["technology", "#269856"],
-      ["person", "#ab55c6"], ["framework", "#c3641b"], ["insight", "#009887"],
+      ["domain", ["#d25631", "#ef6b38"]], ["concept", ["#2b61be", "#549aff"]],
+      ["technology", ["#168653", "#35b87c"]], ["person", ["#a050af", "#a679ed"]],
+      ["framework", ["#af6417", "#d28e05"]], ["insight", ["#008e7e", "#00a888"]],
     ]);
-    const defaultNodeColor = "#6b7280";
+    const themeButton = document.getElementById("theme");
+    const palette = {};
+    function setTheme(night) {
+      document.documentElement.classList.toggle("night", night);
+      themeButton.setAttribute("aria-pressed", String(night));
+      const style = getComputedStyle(document.documentElement);
+      palette.night = night;
+      for (const key of ["paper", "ink", "muted", "accent", "point", "thread", "leader", "focus", "inverse"]) {
+        palette[key] = style.getPropertyValue(`--${key}`).trim();
+      }
+    }
+    const clusterMode = typeof layoutClusters === "function";
+    setTheme(location.hash === "#night" || (clusterMode && location.hash !== "#day"));
 
     function nodeColor(group) {
-      return groupColors.get(group) || defaultNodeColor;
+      return groupColors.get(group)?.[Number(palette.night)] || palette.muted;
     }
 
     function hexToRgb(hex) {
@@ -561,7 +669,8 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
 
     function dimColor(hex, amount) {
       const color = hexToRgb(hex);
-      return rgbToHex(255 + (color.r - 255) * amount, 255 + (color.g - 255) * amount, 255 + (color.b - 255) * amount);
+      const bg = hexToRgb(palette.paper);
+      return rgbToHex(bg.r + (color.r - bg.r) * amount, bg.g + (color.g - bg.g) * amount, bg.b + (color.b - bg.b) * amount);
     }
 
     function roundedRectanglePath(context, x, y, width, height, radius) {
@@ -736,7 +845,9 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
       }
       let maximumDegree = 1;
       for (const value of degree.values()) maximumDegree = Math.max(maximumDegree, value);
-      const baseSize = nodes.length > 50000 ? 1.3 : nodes.length > 20000 ? 1.6 : nodes.length > 5000 ? 2.1 : nodes.length > 1000 ? 2.8 : 4;
+      const dense = nodes.length > 180;
+      palette.overview = dense;
+      const baseSize = nodes.length > 20000 ? 1.1 : nodes.length > 5000 ? 1.3 : nodes.length > 1000 ? 1.65 : 2.8;
       for (const node of nodes) {
         const position = stablePosition(node.id, nodes.length);
         const nodeDegree = degree.get(node.id);
@@ -745,29 +856,43 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
           label: typeof node.label === "string" && node.label ? node.label : node.id,
           group: typeof node.group === "string" ? node.group : "",
           color: nodeColor(node.group),
-          size: baseSize * (1 + 0.22 * Math.sqrt(nodeDegree / maximumDegree)),
+          size: dense ? baseSize * (1 + 0.28 * Math.sqrt(nodeDegree / maximumDegree))
+            : 3.5 + 5 * (nodeDegree / maximumDegree) ** 0.8,
           type: "circle",
           x: position.x,
           y: position.y,
         });
       }
+      // Sigma's WebGL blend mode expects premultiplied channels. Let individual
+      // threads show through, but reduce their weight as bundles get denser.
+      function edgeInk(alpha, color = palette.thread) {
+        const rgb = Object.values(hexToRgb(color)).map(channel => Math.round(channel * alpha));
+        return `rgba(${rgb.join(",")},${alpha})`;
+      }
+      const bundled = dense && tier.mode === "forceatlas2" && edges.length < 6 * nodes.length;
+      const opacity = Math.min(0.52, Math.max(0.035, (bundled ? 28 : 12) / Math.sqrt(edges.length || 1)));
+      let edgeColor = edgeInk(opacity);
+      let fadedEdge;
+      const edgeSize = edges.length <= 150 ? 1.9 : bundled || edges.length <= 1500 ? 1.35 : 0.95;
       for (const edge of edges) {
         graph.addEdgeWithKey(edge.id, nodeKey(edge.from), nodeKey(edge.to), {
           label: typeof edge.label === "string" ? edge.label : "",
-          color: "#d8dde4",
-          size: 0.35,
+          color: edgeColor,
+          size: edgeSize,
           type: "arrow",
         });
       }
       runtime.graph = graph;
       const groups = new Set(nodes.map(({ group }) => groupColors.has(group) ? group : "other"));
+      const legend = document.getElementById("legend");
+      legend.hidden = dense;
       if (groups.size > 1) {
         for (const group of [...groupColors.keys(), "other"]) {
           if (!groups.has(group)) continue;
           const item = document.createElement("span");
           item.style.setProperty("--color", nodeColor(group));
           item.textContent = group;
-          document.getElementById("legend").appendChild(item);
+          legend.appendChild(item);
         }
       }
 
@@ -775,6 +900,7 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
       setLoading(tier.iterations ? `Computing ForceAtlas2 layout (${tier.iterations} iterations)…` : `Computing ${tier.mode} layout…`);
       await nextFrame();
       const layoutStarted = performance.now();
+      let referenceSpan;
       try {
         if (tier.mode === "sunflower") {
           sunflowerLayout(graph, ids);
@@ -788,7 +914,10 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
             graph.mergeNodeAttributes(id, fallback);
           }
         }
-        separateCollisions(graph, ids);
+        if (clusterMode && tier.iterations) {
+          palette.clusters = layoutClusters(graph, ids, Graph, forceAtlas2);
+        }
+        referenceSpan = separateCollisions(graph, ids);
         runtime.stats.layoutMs = Math.round((performance.now() - layoutStarted) * 10) / 10;
       } catch (error) {
         throw new ViewError("layout", error instanceof Error ? error.message : String(error), error);
@@ -797,6 +926,35 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
       let selectedNode = null;
       let selectedEdge = null;
       let renderer = null;
+      if (palette.clusters) {
+        const { modules: communities, bridges, unassigned } = palette.clusters;
+        Object.assign(runtime.stats, { communities: communities.length, bridges, unassigned });
+        countsElement.append(` · ${communities.length} modules`);
+        renderModuleLegend(legend, palette.clusters, members => {
+          if (selectedNode || selectedEdge) clearSelection();
+          focusModule(renderer, members);
+        });
+      }
+
+      function updateInks() {
+        if (palette.clusters) {
+          palette.colors = moduleColors(palette.night);
+          palette.threads = palette.colors.map(ink => edgeInk(dense ? 0.24 : 0.64, ink));
+          edgeColor = edgeInk(dense ? 0.062 : 0.42, palette.muted);
+        } else edgeColor = edgeInk(opacity);
+        fadedEdge = edgeInk(opacity * 0.11);
+        legend.querySelectorAll("span,button").forEach((item, i) => {
+          const color = palette.clusters ? (item.tagName === "BUTTON" ? palette.colors[i] : palette.muted) : nodeColor(item.textContent);
+          item.style.setProperty("--color", color);
+        });
+      }
+      updateInks();
+      function fitMarks() {
+        const side = Math.min(graphContainer.clientWidth, graphContainer.clientHeight);
+        const padding = Math.min(54, Math.floor(side * 0.07));
+        palette.dotScale = Math.min(1, Math.max(1, side - 2 * padding) / referenceSpan);
+        return padding;
+      }
 
       function clearSelection() {
         selectedNode = null;
@@ -833,16 +991,36 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
         previewContentElement.append(heading, list);
       }
 
+      function openPreview(anchor, kind, color) {
+        const point = renderer.graphToViewport(graph.getNodeAttributes(anchor));
+        const { width, height } = renderer.getDimensions();
+        const ends = selectedEdge ? graph.extremities(selectedEdge).map(key => renderer.graphToViewport(graph.getNodeAttributes(key))) : [point];
+        // A dock shifts the center by 195px. Don't crop either end of an edge.
+        const canDock = ends.every(p => Math.min(p.x, width - p.x) >= 220);
+        const left = point.x > width / 2;
+        previewElement.classList.toggle("docked", canDock);
+        previewElement.classList.toggle("left", left);
+        previewElement.classList.toggle("above", point.y > height / 2);
+        // For a link spanning both margins, avoid covering its opposite end.
+        const opposite = ends.find(p => (p.x > width / 2) !== left);
+        previewElement.classList.toggle("below", !!opposite && opposite.y < height / 2);
+        previewElement.style.setProperty("--color", color);
+        document.getElementById("preview-kind").textContent = kind;
+        previewElement.classList.add("visible");
+        previewElement.scrollTop = 0;
+        renderer.refresh();
+      }
+
       function showNode(node) {
         selectedNode = node;
         selectedEdge = null;
         const { id, label, group } = graph.getNodeAttributes(node);
-        previewTitleElement.textContent = `${label || id} · ${group || "unknown"}`;
+        previewTitleElement.textContent = label || id;
         renderDocument(ownContent(payload.contents.nodes, id), previewContentElement);
         appendRelations(node, node);
-        previewElement.classList.add("visible");
-        previewElement.scrollTop = 0;
-        renderer.refresh();
+        const community = graph.getNodeAttribute(node, "community");
+        const kind = group || "Entity";
+        openPreview(node, community == null ? kind : `${moduleName(community)} · ${kind}`, palette.colors?.[community] || nodeColor(group));
       }
 
       function showEdge(edge) {
@@ -858,9 +1036,7 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
         const content = document.createElement("div");
         renderDocument(ownContent(payload.contents.edges, edge), content);
         previewContentElement.append(heading, content);
-        previewElement.classList.add("visible");
-        previewElement.scrollTop = 0;
-        renderer.refresh();
+        openPreview(from, "Relationship", palette.point);
       }
 
       closePreviewButton.addEventListener("click", clearSelection);
@@ -869,103 +1045,75 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
       await nextFrame();
       try {
         renderer = new Sigma(graph, graphContainer, {
-          stagePadding,
-          renderLabels: nodes.length <= 20000,
-          labelFont: "-apple-system, BlinkMacSystemFont, sans-serif",
-          labelSize: 11,
-          labelWeight: "500",
-          labelColor: { color: "#5a5a6a" },
-          labelRenderedSizeThreshold: nodes.length <= 1000 ? 2 : nodes.length > 5000 ? 10 : 3,
-          labelDensity: nodes.length <= 250 ? 1 : nodes.length > 5000 ? 0.06 : 0.12,
-          labelGridCellSize: 80,
+          stagePadding: fitMarks(),
+          // Both label passes are drawn together on the labels canvas.
+          renderLabels: false,
+          defaultDrawNodeHover() {},
           renderEdgeLabels: false,
           defaultNodeType: "circle",
           nodeProgramClasses: { circle: NodeCircleProgram },
           defaultEdgeType: "arrow",
           edgeProgramClasses: { arrow: EdgeArrowProgram },
-          defaultNodeColor,
-          defaultEdgeColor: "#d8dde4",
+          defaultNodeColor: palette.muted,
+          defaultEdgeColor: edgeColor,
+          minEdgeThickness: 0.95,
+          antiAliasingFeather: 0.8,
           minCameraRatio: 0.01,
           maxCameraRatio: 10,
           hideEdgesOnMove: true,
           hideLabelsOnMove: nodes.length > 5000,
           zIndex: true,
           enableEdgeEvents: true,
-          defaultDrawNodeHover(context, data, settings) {
-            if (!data.label) return;
-            const fontSize = settings.labelSize || 12;
-            const font = settings.labelFont || "sans-serif";
-            const weight = settings.labelWeight || "600";
-            context.font = `${weight} ${fontSize}px ${font}`;
-            const textWidth = context.measureText(data.label).width;
-            const nodeSize = data.size || 8;
-            const centerX = data.x;
-            const centerY = data.y - nodeSize - 10;
-            const paddingX = 8;
-            const paddingY = 5;
-            const width = textWidth + paddingX * 2;
-            const height = fontSize + paddingY * 2;
-            context.beginPath();
-            roundedRectanglePath(context, centerX - width / 2, centerY - height / 2, width, height, 4);
-            context.fillStyle = "#fff";
-            context.fill();
-            context.strokeStyle = data.color || defaultNodeColor;
-            context.lineWidth = 2;
-            context.stroke();
-            context.fillStyle = "#111827";
-            context.textAlign = "center";
-            context.textBaseline = "middle";
-            context.fillText(data.label, centerX, centerY);
-            context.beginPath();
-            context.arc(data.x, data.y, nodeSize + 4, 0, Math.PI * 2);
-            context.strokeStyle = data.color || defaultNodeColor;
-            context.lineWidth = 2;
-            context.globalAlpha = 0.5;
-            context.stroke();
-            context.globalAlpha = 1;
-          },
           nodeReducer(nodeId, data) {
-            const result = { ...data };
-            if (selectedNode) {
-              if (nodeId === selectedNode) {
-                result.color = "#172554";
-                result.zIndex = 3;
-                result.highlighted = true;
-              } else if (graph.hasEdge(nodeId, selectedNode) || graph.hasEdge(selectedNode, nodeId)) {
-                result.color = data.color;
-                result.zIndex = 2;
-                result.highlighted = true;
-              } else {
-                result.color = dimColor(data.color, 0.22);
-                result.zIndex = 0;
-              }
-            } else if (selectedEdge) {
-              const source = graph.source(selectedEdge);
-              const target = graph.target(selectedEdge);
-              if (nodeId === source || nodeId === target) {
-                result.color = "#172554";
-                result.zIndex = 2;
-                result.highlighted = true;
-              } else {
-                result.color = dimColor(data.color, 0.22);
-              }
-            }
+            const color = palette.clusters ? palette.colors[data.community] || palette.muted
+              : palette.overview ? palette.point : nodeColor(data.group);
+            const result = { ...data, size: data.size * palette.dotScale, color };
+            if (!selectedNode && !selectedEdge) return result;
+            if (nodeId === selectedNode) return { ...result, color: palette.accent, zIndex: 3 };
+            const related = selectedNode ? graph.areNeighbors(selectedNode, nodeId) : graph.hasExtremity(selectedEdge, nodeId);
+            if (related) result.zIndex = 2;
+            else result.color = dimColor(color, 0.16);
             return result;
           },
           edgeReducer(edgeId, data) {
-            const result = { ...data };
-            if (selectedNode) {
-              const source = graph.source(edgeId);
-              const target = graph.target(edgeId);
-              result.color = source === selectedNode || target === selectedNode ? "#64748b" : dimColor(data.color, 0.3);
-            } else if (selectedEdge) {
-              result.color = edgeId === selectedEdge ? "#172554" : dimColor(data.color, 0.25);
-              result.zIndex = edgeId === selectedEdge ? 2 : 0;
+            const result = { ...data, size: data.size * Math.sqrt(palette.dotScale), color: palette.threads?.[data.community] || edgeColor };
+            if (selectedNode || selectedEdge) {
+              const connected = selectedNode ? graph.hasExtremity(edgeId, selectedNode) : edgeId === selectedEdge;
+              result.color = connected ? palette.point : fadedEdge;
+              if (connected) result.size = 2.5;
+              result.zIndex = connected ? 2 : 0;
             }
             return result;
           },
         });
         runtime.renderer = renderer;
+        installGraphLabels(renderer, graph, () => ({ node: selectedNode, edge: selectedEdge }), runtime.stats, palette);
+        renderer.on("resize", () => {
+          const previous = palette.dotScale;
+          const padding = fitMarks();
+          if (padding !== renderer.getSetting("stagePadding")) renderer.setSetting("stagePadding", padding);
+          else if (palette.dotScale !== previous) renderer.scheduleRefresh();
+        });
+        const camera = renderer.getCamera();
+        // Reveal type colors only at detail scale; reindex on threshold
+        // crossings, not on each animation frame.
+        if (dense) camera.on("updated", () => {
+          const overview = camera.ratio >= 0.5;
+          if (overview === palette.overview) return;
+          palette.overview = overview;
+          if (!palette.clusters) legend.hidden = overview;
+          renderer.scheduleRefresh();
+        });
+        document.getElementById("zoom-in").onclick = () => camera.animatedZoom();
+        document.getElementById("zoom-out").onclick = () => camera.animatedUnzoom();
+        document.getElementById("fit").onclick = () => camera.animatedReset();
+        themeButton.onclick = () => {
+          setTheme(!palette.night);
+          updateInks();
+          const active = selectedNode && graph.getNodeAttributes(selectedNode);
+          previewElement.style.setProperty("--color", active ? palette.colors?.[active.community] || nodeColor(active.group) : palette.point);
+          renderer.refresh();
+        };
         graphContainer.dataset.engine = "sigma";
         renderer.on("clickNode", ({ node }) => showNode(node));
         renderer.on("clickEdge", ({ edge }) => showEdge(edge));
@@ -993,9 +1141,18 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
         runtime.stats.edges = payload.edges.length;
         runtime.stats.skippedEdges = Number(payload.meta.edges.skipped) || 0;
         runtime.stats.partial = Boolean(payload.meta.partial);
-        branchElement.textContent = `branch: ${String(payload.meta.branch || "unknown")}`;
+        branchElement.textContent = String(payload.meta.branch || "unknown");
+        branchElement.title = branchElement.textContent;
         badgeElement.textContent = String(payload.meta.badge || "local");
-        countsElement.textContent = `nodes: ${payload.meta.nodes.rendered} rendered / ${payload.meta.nodes.scanned} scanned / ${payload.meta.nodes.skipped} skipped · edges: ${payload.meta.edges.rendered} rendered / ${payload.meta.edges.scanned} scanned / ${payload.meta.edges.skipped} skipped (${payload.meta.edges.dangling} dangling, ${payload.meta.edges.limited} limited)${payload.meta.partial ? " · partial" : ""}`;
+        const { nodes, edges, partial } = payload.meta;
+        const total = (value) => {
+          const number = document.createElement("strong");
+          number.textContent = value.toLocaleString("en-US");
+          return number;
+        };
+        countsElement.append(total(nodes.rendered), " nodes", total(edges.rendered), " edges");
+        if (nodes.skipped || edges.skipped) countsElement.append(` · ${partial ? "partial · " : ""}${nodes.skipped + edges.skipped} skipped`);
+        countsElement.title = `Nodes: ${nodes.scanned} scanned / ${nodes.skipped} skipped. Edges: ${edges.scanned} scanned / ${edges.skipped} skipped (${edges.dangling} dangling, ${edges.limited} limited).`;
         if (!supportsWebGL()) throw new ViewError("webgl", "WebGL is unavailable; Sigma requires WebGL");
 
         setLoading("Loading pinned Sigma dependencies from esm.sh…");
@@ -1015,7 +1172,10 @@ cat >> "$HTML_STAGE" <<'HTML_BODY'
 
         await buildView(payload, modules, tier);
         statusElement.hidden = true;
-        layoutStatusElement.textContent = `${tier.mode} · ${runtime.stats.layoutMs} ms · ${runtime.stats.overlapPairs} overlaps`;
+        const layoutName = { forceatlas2: "ForceAtlas2", sunflower: "Sunflower", stable: "Stable" }[tier.mode];
+        layoutStatusElement.textContent = palette.clusters ? `Louvain  /  ${palette.clusters.bridges.toLocaleString("en-US")} cross-module edges` : `${layoutName}  /  ${runtime.stats.layoutMs} ms`;
+        layoutStatusElement.title = `${runtime.stats.overlapPairs} overlapping node pairs at first frame`;
+        runtime.renderer.scheduleRender();
         resolveReady(api);
       } catch (error) {
         const normalized = error instanceof ViewError ? error : new ViewError("render", error instanceof Error ? error.message : String(error), error);

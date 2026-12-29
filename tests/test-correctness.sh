@@ -383,7 +383,17 @@ PAYLOAD_SUMMARY=$(python3 "$TMP_DIR/validate_payloads.py" \
 assert_nonempty "nodes/edges/contents 与安全 fixture 契约全部通过" "$PAYLOAD_SUMMARY"
 echo "  payload: $PAYLOAD_SUMMARY"
 
-echo "9. 确定性截断、特殊路径和失败时保留已有输出..."
+echo "9. 默认星团模式与显式开关..."
+for mode in clusters no-clusters; do
+  HOME="$TEST_HOME" bash "$PERSTATE_SCRIPTS/perstate-view.sh" \
+    --worktree "$RICH_GRAPH" --session-id rich --output "$TMP_DIR/$mode.html" --no-open "--$mode"
+done
+cmp "$RICH_HTML" "$TMP_DIR/clusters.html"
+python3 "$TMP_DIR/extract_payload.py" "$TMP_DIR/no-clusters.html" > "$TMP_DIR/standard-payload.json"
+cmp "$TMP_DIR/rich-payload.json" "$TMP_DIR/standard-payload.json"
+pass "默认输出与 --clusters 一致，--no-clusters 不改变图数据"
+
+echo "10. 确定性截断、特殊路径和失败时保留已有输出..."
 python3 - "$TMP_DIR" "$PERSTATE_SCRIPTS/perstate-view.sh" <<'PY'
 import json
 import os

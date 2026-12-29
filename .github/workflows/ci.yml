@@ -34,7 +34,7 @@ jobs:
             bash -n "$script"
             echo "OK: $script"
           done
-          for module in tests/*.mjs; do
+          for module in scripts/*.js tests/*.mjs; do
             node --check "$module"
             echo "OK: $module"
           done
@@ -65,7 +65,7 @@ jobs:
         run: npm ci
       - name: Install Playwright Chromium
         run: npm run install:view-browser -- --with-deps
-      - name: Check previews, interactions and 2208 nodes over file URLs
+      - name: Check default dark clusters, previews and the 2208-node standard layout
         run: node tests/view-browser-smoke.mjs --mode all
 
   benchmark:

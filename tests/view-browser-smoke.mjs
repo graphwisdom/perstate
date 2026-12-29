@@ -11,13 +11,14 @@ import path from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { installLabelProbe, measureLabels } from './view-label-checks.mjs';
 
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= '0';
 const { chromium } = await import('playwright');
 const execFileAsync = promisify(execFile);
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VIEW_SCRIPT = path.join(PROJECT_ROOT, 'scripts', 'perstate-view.sh');
-const VALID_MODES = new Set(['small', 'gate', 'all']);
+const VALID_MODES = new Set(['small', 'gate', 'clusters', 'all']);
 
 function parseArguments() {
   const args = process.argv.slice(2);
@@ -33,7 +34,7 @@ function parseArguments() {
       throw new Error(`未知参数: ${args[index]}`);
     }
   }
-  if (!VALID_MODES.has(mode)) throw new Error(`--mode 必须是 small、gate 或 all，实际为 ${mode}`);
+  if (!VALID_MODES.has(mode)) throw new Error(`--mode 必须是 small、gate、clusters 或 all，实际为 ${mode}`);
   return { mode, keep };
 }
 
@@ -53,7 +54,7 @@ function edgeDocument(from, to, type, body) {
 function createSmallFixture(graphDir) {
   const nodes = [
     ['alpha', 'alpha', 'Alpha', 'concept', '# Alpha\n\nALPHA SAFE TEXT'],
-    ['unicode-node', 'unicode-节点', '你好，Sigma 🌏', 'technology', '# Unicode\n\n你好，世界 🌏 · café · Καλημέρα'],
+    ['unicode-node', 'unicode-节点', '你好，Sigma 🌏 ' + '图谱 👩‍💻 e\u0301 '.repeat(12), 'technology', '# Unicode\n\n你好，世界 🌏 · café · Καλημέρα'],
     ['proto', '__proto__', 'Prototype key', 'insight', '# Prototype\n\nPROTO CONTENT MUST REMAIN OWN DATA'],
     ['prefix', '~__proto__', 'Escaped prefix', 'insight', 'DISTINCT PREFIX CONTENT'],
     ['constructor', 'constructor', 'Constructor key', 'insight', 'CONSTRUCTOR CONTENT'],
@@ -130,15 +131,43 @@ function createGateFixture(graphDir) {
   return { name: 'gate', nodes, legalEdges, skippedEdges: 1 };
 }
 
+function createClusterFixture(graphDir) {
+  const nodes = [], legalEdges = [];
+  const connect = (from, to, type = 'member') => {
+    const id = `entities/${from}/links/${to}-${type}.md`;
+    writeFile(path.join(graphDir, id), edgeDocument(from, to, type, 'Cluster relation.'));
+    legalEdges.push(id);
+  };
+  // Three stars. All entities have the same type, so only connectivity can
+  // account for the partition. Include parallel links, a loop and an isolate.
+  for (const hub of ['east', 'north', 'west']) {
+    nodes.push(hub);
+    for (let i = 1; i < 64; i++) {
+      const id = `${hub}-${i}`;
+      nodes.push(id);
+      connect(hub, id);
+    }
+  }
+  nodes.push('alone');
+  for (const id of nodes) writeFile(path.join(graphDir, 'entities', id, 'entity.md'), entityDocument(id, id, 'concept', 'Module sample.'));
+  connect('east', 'north');
+  connect('east', 'north', 'parallel');
+  connect('north', 'west');
+  connect('north', 'north', 'loop');
+  return { name: 'clusters', nodes, legalEdges, skippedEdges: 0 };
+}
+
 async function renderFixture(root, fixture) {
   const graphDir = path.join(root, `${fixture.name}-graph`);
   const htmlPath = path.join(root, `${fixture.name}-view.html`);
-  const expected = fixture.name === 'small' ? createSmallFixture(graphDir) : createGateFixture(graphDir);
+  const create = { small: createSmallFixture, gate: createGateFixture, clusters: createClusterFixture };
+  const expected = create[fixture.name](graphDir);
   await execFileAsync('bash', [
     VIEW_SCRIPT,
     '--worktree', graphDir,
     '--session-id', `smoke-${fixture.name}`,
     '--output', htmlPath,
+    ...(fixture.name === 'clusters' ? [] : ['--no-clusters']),
     '--no-open',
   ], { maxBuffer: 10 * 1024 * 1024 });
   return { graphDir, htmlPath, expected };
@@ -219,6 +248,115 @@ async function selectNode(page, node) {
   }));
 }
 
+async function checkLabels(page, state, minCount = 1) {
+  // Include the scheduled Sigma render after a camera or hover change.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const { texts, overlaps, clipped, covered } = await measureLabels(page);
+  assert.ok(texts.length >= minCount, `${state}: only ${texts.length} labels painted`);
+  assert.equal(overlaps, 0, `${state}: overlapping text`);
+  assert.equal(clipped, 0, `${state}: clipped text`);
+  assert.equal(covered, 0, `${state}: text under an overlay`);
+  assert.equal(texts.length, await page.evaluate(() => window.__PERSTATE_VIEW__.stats.visibleLabels), state);
+  return texts;
+}
+
+async function checkAppearance(page, small) {
+  const read = () => page.evaluate(() => {
+    const { renderer, graph } = window.__PERSTATE_VIEW__;
+    const dots = graph.mapNodes(id => renderer.getNodeDisplayData(id));
+    return {
+      ink: dots[0].color,
+      colors: new Set(dots.map(dot => dot.color)).size,
+      first: [dots[0].x, dots[0].y],
+      night: document.getElementById('theme').getAttribute('aria-pressed'),
+      legend: document.getElementById('legend').checkVisibility(),
+    };
+  });
+  const before = await read();
+  assert.equal(before.night, 'false');
+  assert.equal(before.legend, small);
+  await page.locator('#theme').click();
+  await checkLabels(page, 'night mode', small ? 3 : 8);
+  const night = await read();
+  assert.equal(night.night, 'true');
+  assert.notEqual(night.ink, before.ink);
+  assert.deepEqual(night.first, before.first, 'theme change must not rerun the layout');
+  await page.locator('#theme').click();
+  assert.deepEqual(await read(), before);
+  if (small) return;
+  assert.equal(before.colors, 1);
+  for (let i = 0; i < 2; i++) {
+    await page.locator('#zoom-in').click();
+    await page.waitForFunction(() => !window.__PERSTATE_VIEW__.renderer.getCamera().isAnimated());
+  }
+  await checkLabels(page, 'detail zoom');
+  const detail = await read();
+  assert.ok(detail.colors > 1 && detail.legend);
+  await page.locator('#zoom-out').click();
+  await page.waitForFunction(() => !window.__PERSTATE_VIEW__.renderer.getCamera().isAnimated());
+  // Passing the overview threshold schedules a Sigma reindex. Wait for the
+  // resulting frame before reading the normalized display coordinates.
+  await checkLabels(page, 'back to overview', 8);
+  assert.deepEqual(await read(), before);
+  await page.locator('#fit').click();
+  await page.waitForFunction(() => window.__PERSTATE_VIEW__.renderer.getCamera().ratio === 1);
+  await checkLabels(page, 'reset overview', 8);
+}
+
+async function checkDenseLabels(page) {
+  const target = await page.evaluate(() => {
+    const { graph, renderer } = window.__PERSTATE_VIEW__;
+    const rect = document.getElementById('graph').getBoundingClientRect();
+    const point = graph.mapNodes((id, data) => ({ id, label: data.label, ...renderer.graphToViewport(data) }))
+      .sort((a, b) => Math.hypot(a.x - 450, a.y - 340) - Math.hypot(b.x - 450, b.y - 340))[0];
+    return { ...point, x: rect.x + point.x, y: rect.y + point.y };
+  });
+  await page.mouse.move(target.x, target.y);
+  const hovered = await checkLabels(page, 'hover', 4);
+  assert.equal(hovered.filter(text => text === target.label).length, 1);
+  await page.mouse.click(target.x, target.y);
+  await page.locator('#preview.visible').waitFor();
+  await page.mouse.move(10, 70);
+  const selected = await checkLabels(page, 'selected');
+  assert.ok(selected.includes(target.label));
+  const neighborhood = await page.evaluate(id => {
+    const { graph } = window.__PERSTATE_VIEW__;
+    return [id, ...graph.neighbors(id)].map(key => graph.getNodeAttribute(key, 'label'));
+  }, target.id);
+  assert.ok(selected.every(text => neighborhood.includes(text)), 'unrelated label in focus mode');
+  await page.evaluate(() => window.__PERSTATE_VIEW__.renderer.emit('enterNode', { node: 'gate-0001' }));
+  assert.ok((await checkLabels(page, 'hover during selection')).includes(target.label));
+  await page.evaluate(() => window.__PERSTATE_VIEW__.renderer.emit('leaveNode', { node: 'gate-0001' }));
+  await page.locator('#preview-close').click();
+  await checkLabels(page, 'restored', 8);
+  await page.evaluate(id => {
+    const { renderer } = window.__PERSTATE_VIEW__;
+    const { x, y } = renderer.getNodeDisplayData(id);
+    renderer.getCamera().setState({ x, y, ratio: 0.32 });
+  }, target.id);
+  await checkLabels(page, 'panned and zoomed', 3);
+  // If the selected dot is close to the outer edge, making space for a
+  // side panel must not push the dot (or its only label) out of the view.
+  await page.evaluate(() => {
+    const r = window.__PERSTATE_VIEW__.renderer;
+    const { width, height } = r.getDimensions();
+    r.getCamera().setState(r.viewportToFramedGraph({ x: width - 100, y: height / 2 }));
+  });
+  await checkLabels(page, 'panned to margin');
+  await selectNode(page, target.id);
+  await page.mouse.move(12, 72);
+  const atMargin = await checkLabels(page, 'selected at margin');
+  assert.ok(atMargin.includes(target.label));
+  await page.locator('#preview-close').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => window.__PERSTATE_VIEW__.renderer.getDimensions().width === 390);
+  await checkLabels(page, 'narrow viewport');
+  await page.locator('#fit').click();
+  await page.waitForFunction(() => window.__PERSTATE_VIEW__.renderer.getCamera().ratio === 1);
+  await checkLabels(page, 'narrow overview');
+  assert.equal((await graphSnapshot(page)).overlaps, 0, 'dot sizes must refit on resize');
+}
+
 async function assertSmallInteractions(page) {
   const reducerSnapshot = () => page.evaluate(() => {
     const view = window.__PERSTATE_VIEW__;
@@ -243,6 +381,10 @@ async function assertSmallInteractions(page) {
   const unicode = await selectNode(page, 'unicode-节点');
   assert.match(unicode.title, /你好，Sigma 🌏/);
   assert.match(unicode.text, /你好，世界 🌏 · café · Καλημέρα/);
+  const unicodeLabels = await checkLabels(page, 'Unicode detail at 2x');
+  const label = unicodeLabels.find(text => text.startsWith('你好'));
+  assert.ok(label?.endsWith('…') && !label.includes('\uFFFD'));
+  assert.ok(unicode.title.length > label.length, 'preview keeps the full label');
 
   const prototype = await selectNode(page, '__proto__');
   assert.match(prototype.text, /PROTO CONTENT MUST REMAIN OWN DATA/);
@@ -265,6 +407,7 @@ async function assertSmallInteractions(page) {
     unsafeElements: document.querySelectorAll('#preview-content script, #preview-content img, #preview-content iframe, #preview-content object, #preview-content svg').length,
   }));
   assert.equal(edgePreview.title, 'alpha → unicode-节点');
+  await checkLabels(page, 'parallel edge selection');
   assert.equal(edgePreview.relationshipCount, 2);
   assert.match(edgePreview.selectedText, /parallel-b/);
   assert.match(edgePreview.text, /PARALLEL EDGE B 你好/);
@@ -317,9 +460,43 @@ async function assertVisibleFailures(browser, htmlPath) {
   }
 }
 
+async function checkClusters(page, stats) {
+  assert.equal(await page.locator('#theme').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('html.night').count(), 1);
+  assert.equal(stats.communities, 3);
+  assert.equal(stats.bridges, 3);
+  assert.equal(stats.unassigned, 1);
+  const membership = () => page.evaluate(() => {
+    const { graph } = window.__PERSTATE_VIEW__;
+    return Object.fromEntries(graph.mapNodes((id, a) => [id, a.community ?? null]));
+  });
+  const grouped = await membership();
+  assert.equal(grouped.alone, null);
+  assert.equal(new Set([grouped.east, grouped.north, grouped.west]).size, 3);
+  for (const [id, group] of Object.entries(grouped)) assert.equal(group, grouped[id.split('-')[0]]);
+  assert.deepEqual((await checkLabels(page, 'modules')).sort(), ['M01', 'M02', 'M03']);
+  assert.equal(await page.locator('#legend button').count(), 3);
+  await page.locator('#legend button').first().click();
+  await page.waitForFunction(() => {
+    const c = window.__PERSTATE_VIEW__.renderer.getCamera();
+    return c.ratio < 1 && !c.isAnimated();
+  });
+  await checkLabels(page, 'module detail');
+  await page.locator('#theme').click();
+  assert.equal(await page.locator('#theme').getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(await membership(), grouped);
+  await page.locator('#fit').click();
+  await page.waitForFunction(() => window.__PERSTATE_VIEW__.renderer.getCamera().ratio === 1);
+  await checkLabels(page, 'day modules', 3);
+  await selectNode(page, 'north');
+  assert.match(await page.locator('#preview-kind').textContent(), /^M0[1-3] · concept$/);
+}
+
 async function runFixture(browser, rendered, timeout) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const small = rendered.expected.name === 'small';
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: small ? 2 : 1 });
   const page = await context.newPage();
+  await installLabelProbe(page);
   page.setDefaultTimeout(timeout);
   const diagnostics = { pageerror: [], consoleError: [], requestFailed: [] };
   page.on('pageerror', (error) => diagnostics.pageerror.push(error.stack || error.message));
@@ -354,7 +531,15 @@ async function runFixture(browser, rendered, timeout) {
   assert.equal(snapshot.overlaps, 0);
   assert.equal(snapshot.statusHidden, true);
 
-  if (rendered.expected.name === 'small') await assertSmallInteractions(page);
+  if (rendered.expected.name === 'clusters') {
+    await checkClusters(page, snapshot.stats);
+  } else {
+    assert.equal(snapshot.stats.communities, undefined);
+    await checkLabels(page, 'overview', small ? 3 : 8);
+    await checkAppearance(page, small);
+    if (small) await assertSmallInteractions(page);
+    else await checkDenseLabels(page);
+  }
   await page.waitForTimeout(100);
   assert.deepEqual(diagnostics.pageerror, [], `pageerror:\n${diagnostics.pageerror.join('\n')}`);
   assert.deepEqual(diagnostics.consoleError, [], `console.error:\n${diagnostics.consoleError.join('\n')}`);
@@ -378,7 +563,7 @@ async function runFixture(browser, rendered, timeout) {
 }
 
 const options = parseArguments();
-const fixtures = options.mode === 'all' ? [{ name: 'small' }, { name: 'gate' }] : [{ name: options.mode }];
+const fixtures = options.mode === 'all' ? [{ name: 'small' }, { name: 'gate' }, { name: 'clusters' }] : [{ name: options.mode }];
 const timeout = Number(process.env.PERSTATE_VIEW_TIMEOUT_MS || (options.mode === 'small' ? 120000 : 240000));
 assert.ok(Number.isInteger(timeout) && timeout > 0, 'PERSTATE_VIEW_TIMEOUT_MS 必须是正整数');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'perstate-view-smoke-'));
