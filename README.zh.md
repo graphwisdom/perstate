@@ -182,13 +182,13 @@ SESSION_BRANCH=$(grep -A1 "^  <session-id>:" ~/.perstate/config.yml | grep "bran
 scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open]
 ```
 
-- **仅 Sigma**：浏览器端没有 vis-network 回退。生成的 `file://` 页面以 `target=es2020` 从 `https://esm.sh` 导入 `sigma@3.0.3`、`sigma@3.0.3/rendering`、`graphology@0.25.4`、`graphology-layout-forceatlas2@0.10.1`。因此模块缓存未命中时，需要浏览器能联网访问 esm.sh 且支持 WebGL。
-- **有界渲染、全量计数**：默认最多渲染 50,000 个节点和 250,000 条边，可分别用正整数环境变量 `PERSTATE_VIEW_MAX_NODES`、`PERSTATE_VIEW_MAX_EDGES` 覆盖。文件按确定性的 `LC_ALL=C` 路径顺序扫描；即使完整正文不在渲染子集内，所有节点 frontmatter 和所有关系文件仍会被检查。
+- **仅 Sigma**：浏览器端没有 vis-network 回退。生成的 `file://` 页面以 `target=es2020` 从 `https://esm.sh` 导入 `sigma@3.0.3`、`sigma@3.0.3/rendering`、`graphology@0.25.4`，仅在布局需要时加载 `graphology-layout-forceatlas2@0.10.1`。因此模块缓存未命中时，需要浏览器能联网访问 esm.sh 且支持 WebGL。
+- **有界渲染、全量计数**：默认最多渲染 50,000 个节点和 250,000 条边，可分别用正整数（不超过 2,147,483,647）环境变量 `PERSTATE_VIEW_MAX_NODES`、`PERSTATE_VIEW_MAX_EDGES` 覆盖。文件按确定性的 `LC_ALL=C` 路径顺序扫描；即使完整正文不在渲染子集内，所有节点 frontmatter 和所有关系文件仍会被检查。
 - **partial 与 skipped 语义**：`skipped = scanned - rendered`。仅当两个端点都在已渲染节点子集内且尚未达到边上限时，关系才会渲染。端点缺失的关系计入 `dangling`；端点有效但因节点上限未渲染的关系，以及超过边上限的关系，计入 `limited`。`partial=true` 表示超过节点上限或至少存在一条 `limited` 边；仅有 dangling 边时会跳过并报告，但不会把有界有效图标为 partial。
-- **确定性大图布局**：2–10,000 个节点且至少有一条边时，从稳定初始坐标执行分档、固定迭代次数的 ForceAtlas2；单节点或无边图保留稳定初始坐标。超过 10,000 个节点时改用确定性 sunflower 布局，不再运行 ForceAtlas2。所有路径最后都会执行确定性的空间哈希碰撞分离，并报告残留重叠对数。
-- **安全预览**：节点和关系预览把 frontmatter 与小型 Markdown 子集解析为 DOM 节点，并通过 `textContent` 写入；仓库文本不会作为原始 HTML 注入。支持标题、列表、段落和 fenced code，不支持的标记按文本显示。
+- **确定性大图布局**：2–10,000 个节点且至少有一条边时，从稳定初始坐标执行分档、固定迭代次数的 ForceAtlas2；单节点或无边图保留稳定初始坐标。超过 10,000 个节点时改用确定性 sunflower 布局，不再运行 ForceAtlas2。所有路径最后都会执行确定性的空间哈希碰撞分离，按首帧屏幕坐标和节点半径统计重叠对数（`stats.overlapPairs`），不随缩放更新。
+- **安全预览**：节点和关系预览把 frontmatter 与小型 Markdown 子集解析为 DOM 节点，并通过 `textContent` 写入；仓库文本不会作为原始 HTML 注入。点击关系可在平行边之间切换；自环从节点预览打开。支持标题、列表、段落和 fenced code，不支持的标记按文本显示。
 - **可观察的加载与失败状态**：页面在数据解码、依赖加载、图布局和 Sigma 启动阶段显示进度。数据、依赖、布局、WebGL、超时和首帧错误会保留为按阶段标识的可见错误，不会切换渲染器。`window.__PERSTATE_VIEW__.ready` 与只读运行时统计供浏览器测试和诊断使用。
-- **打开行为**：脚本默认在 macOS 调用 `open`，或在可用时调用 `xdg-open`。`--no-open` 只生成文件而不启动浏览器，测试、CI 和 shell 侧基准应使用此模式。未指定 `--output` 时，脚本使用权限受限的随机临时 `.html` 路径。
+- **打开行为**：脚本默认在 macOS 调用 `open`，或在可用时调用 `xdg-open`。`--no-open` 只生成文件而不启动浏览器，测试、CI 和 shell 侧基准应使用此模式。相对输出路径以调用目录为准。未指定 `--output` 时，脚本使用权限受限的随机临时 `.html` 路径。
 
 ---
 
@@ -199,7 +199,7 @@ scripts/perstate-view.sh --session-id <id> [--output <path>] [--no-open]
 - **同步缓存**（`~/.perstate/.sync/`）：时间窗口内（写 60s / 读 300s）跳过冗余 `git fetch` + `git pull`。一次 save 紧接 search 可零网络往返。
 - **冗余 fetch 消除**：`git pull` 内置 fetch；其前单独的 `git fetch` 已移除。
 - **条件 worktree prune**：仅在 worktree 缺失/无效时运行，非每次调用。
-- **批量提取**：`perstate-view.sh` 和 `perstate-info.sh` 按固定批次用 `awk` 扫描文件，避免为每个文件单独 fork `grep`/`sed`/`cat`。
+- **批量提取**：`perstate-view.sh` 将有序文件清单交给 `scripts/perstate-view.awk`，单次建立节点索引，逐条判断关系并跳过未渲染的正文。手动安装时请保留这两个文件。
 - **快速 search 脚本**（`perstate-search.sh`）：`grep -RErIn` 批量扫描、`--read` 模式、反向查找和 N 跳遍历。
 - **内容索引**（`perstate-index.sh`）：文件内容的临时缓存，在 git HEAD 变化时自动重建。
 - **O(n) 统计**：`info.sh` 单遍计算有效/已取代关系数量，而非嵌套逐文件检索。
@@ -236,7 +236,7 @@ npm run bench:view -- /tmp/perstate-view.html --runs 3
 
 正确性套件的断言数量不属于公开契约。shell fixtures 覆盖 payload 完整性、UTF-8、注入文本、`__proto__`、平行边、self-loop 与 dangling 边计数；Playwright 覆盖固定依赖的 Sigma-only `file://` 运行时、安全预览、交互、ready/stats 与碰撞结果。Node、Playwright 及其 Chromium 下载只属于开发/CI 依赖，不是 `/perstate view` 的本地运行时依赖。
 
-GitHub Actions 并非“每次 push”都运行：`.github/workflows/ci.yml` 仅对推送到 `master` 或 `main`，以及目标为 `master` 或 `main` 的 pull request 触发；只修改 `README*.md` 和/或 `LICENSE` 时会忽略。CI 检查 shell 与测试模块语法、运行正确性套件、通过 `file://` 在 Playwright Chromium 中 smoke-test 2,208 节点图，并对 100/1,000 实体合成图执行基准。目前强制 search `< 10s`、本地 save `< 60s`，并要求渲染节点数等于基准规模；会报告 shell 侧 view 用时，但不强制浏览器渲染延迟 SLA。
+GitHub Actions 并非“每次 push”都运行：`.github/workflows/ci.yml` 仅对推送到 `master` 或 `main`，以及目标为 `master` 或 `main` 的 pull request 触发；只修改 `README*.md` 和/或 `LICENSE` 时会忽略。CI 检查 shell 与测试模块语法、运行正确性套件、通过 `file://` 在 Playwright Chromium 中验证小图交互、错误提示和 2,208 节点图，并对 100/1,000 实体合成图执行基准。目前强制 search `< 10s`、本地 save `< 60s`，并要求耗时为正、标记召回与渲染节点数完整；会报告 shell 侧 view 用时，但不强制浏览器渲染延迟 SLA。
 
 ---
 

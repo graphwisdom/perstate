@@ -63,24 +63,9 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Render and smoke-test 2208 nodes over file URL
-        run: |
-          set -euo pipefail
-          smoke_root=$(mktemp -d)
-          trap 'rm -rf "$smoke_root"' EXIT
-          graph_dir="$smoke_root/graph"
-          html_path="$smoke_root/view.html"
-          bash tests/gen-synthetic-graph.sh "$graph_dir" 2208 1
-          git -C "$graph_dir" init -b smoke
-          view_output=$(bash scripts/perstate-view.sh \
-            --worktree "$graph_dir" \
-            --session-id smoke \
-            --output "$html_path" \
-            --no-open)
-          printf '%s\n' "$view_output"
-          grep -Fq 'nodes scanned=2208 rendered=2208 skipped=0' <<< "$view_output"
-          node tests/view-browser-smoke.mjs "file://$html_path" 2208
+        run: npm run install:view-browser -- --with-deps
+      - name: Check previews, interactions and 2208 nodes over file URLs
+        run: node tests/view-browser-smoke.mjs --mode all
 
   benchmark:
     name: Performance Benchmark
@@ -113,13 +98,18 @@ jobs:
                   raise SystemExit(
                       f'FAIL: view rendered {benchmark["view_nodes"]} nodes at scale {scale}'
                   )
-              if benchmark["search_sec"] > 10:
+              for metric in ('search_sec', 'search_beacon_sec', 'info_sec', 'view_sec', 'save_local_sec'):
+                  if not benchmark[metric] > 0:
+                      raise SystemExit(f'FAIL: invalid {metric} at scale {scale}: {benchmark[metric]}')
+              if benchmark['beacon_found'] != benchmark['beacon_expected']:
+                  raise SystemExit(f'FAIL: incorrect beacon count at scale {scale}')
+              if benchmark["search_sec"] >= 10:
                   raise SystemExit(
-                      f'FAIL: search at scale {scale} took {benchmark["search_sec"]}s (>10s)'
+                      f'FAIL: search at scale {scale} took {benchmark["search_sec"]}s (>=10s)'
                   )
-              if benchmark["save_local_sec"] > 60:
+              if benchmark["save_local_sec"] >= 60:
                   raise SystemExit(
-                      f'FAIL: save at scale {scale} took {benchmark["save_local_sec"]}s (>60s)'
+                      f'FAIL: save at scale {scale} took {benchmark["save_local_sec"]}s (>=60s)'
                   )
               print(
                   f'scale={scale}: search={benchmark["search_sec"]}s '

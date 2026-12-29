@@ -55,6 +55,8 @@ function createSmallFixture(graphDir) {
     ['alpha', 'alpha', 'Alpha', 'concept', '# Alpha\n\nALPHA SAFE TEXT'],
     ['unicode-node', 'unicode-节点', '你好，Sigma 🌏', 'technology', '# Unicode\n\n你好，世界 🌏 · café · Καλημέρα'],
     ['proto', '__proto__', 'Prototype key', 'insight', '# Prototype\n\nPROTO CONTENT MUST REMAIN OWN DATA'],
+    ['prefix', '~__proto__', 'Escaped prefix', 'insight', 'DISTINCT PREFIX CONTENT'],
+    ['constructor', 'constructor', 'Constructor key', 'insight', 'CONSTRUCTOR CONTENT'],
     ['injection', 'injection', '</script><script>globalThis.__PERSTATE_INJECTED__=1</script>', 'framework', '# <img src=x onerror=globalThis.__PERSTATE_INJECTED__=2>\n\nINJECTION BODY MUST RENDER AS SAFE TEXT 你好'],
   ];
   for (const [directory, id, label, type, body] of nodes) {
@@ -67,6 +69,7 @@ function createSmallFixture(graphDir) {
     ['alpha', 'links/to-unicode-b.md', 'alpha', 'unicode-节点', 'parallel-b', 'PARALLEL EDGE B 你好', true],
     ['injection', 'links/to-proto.md', 'injection', '__proto__', 'injection-link', '<script>globalThis.__PERSTATE_INJECTED__=3</script>', true],
     ['proto', 'links/to-alpha.md', '__proto__', 'alpha', 'prototype-link', 'PROTO EDGE CONTENT', true],
+    ['constructor', 'links/to-prefix.md', 'constructor', '~__proto__', 'prefix-link', 'PREFIX EDGE CONTENT', true],
     ['alpha', 'links/dangling.md', 'alpha', 'missing-node', 'dangling', 'THIS EDGE MUST NOT ENTER THE GRAPH', false],
   ];
   for (const [directory, relativePath, from, to, type, body] of edges) {
@@ -166,11 +169,27 @@ async function waitForReady(page, timeout) {
 async function graphSnapshot(page) {
   return page.evaluate(() => {
     const view = window.__PERSTATE_VIEW__;
+    // Independently check the rendered dots, not the layout's collision model.
+    const points = view.graph.mapNodes((key) => {
+      const data = view.renderer.getNodeDisplayData(key);
+      return { ...view.renderer.framedGraphToViewport(data), radius: view.renderer.scaleSize(data.size) };
+    }).sort((a, b) => a.x - b.x);
+    let overlaps = 0;
+    const diameter = 2 * Math.max(...points.map((p) => p.radius));
+    for (const [i, a] of points.entries()) {
+      for (let j = i + 1; j < points.length && points[j].x - a.x < diameter; j++) {
+        const b = points[j];
+        if (Math.hypot(a.x - b.x, a.y - b.y) < a.radius + b.radius) overlaps++;
+      }
+    }
     return {
       engine: view.engine,
       order: view.graph.order,
       size: view.graph.size,
-      nodes: view.graph.nodes(),
+      nodes: view.graph.mapNodes((key, attributes) => attributes.id),
+      overlaps,
+      visibleDots: points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.radius >= 1).length,
+      prototypeKeys: Object.keys(Object.prototype),
       edges: view.graph.edges(),
       stats: view.stats,
       graphEngineMarker: document.getElementById('graph')?.dataset.engine,
@@ -180,9 +199,17 @@ async function graphSnapshot(page) {
 }
 
 async function selectNode(page, node) {
-  await page.evaluate((nodeId) => {
-    window.__PERSTATE_VIEW__.renderer.emit('clickNode', { node: nodeId, event: null });
+  if (await page.locator('#preview').isVisible()) await page.locator('#preview-close').click();
+  const { x, y } = await page.evaluate((nodeId) => {
+    const { graph, renderer } = window.__PERSTATE_VIEW__;
+    const key = graph.findNode((key, data) => data.id === nodeId);
+    const point = renderer.graphToViewport(graph.getNodeAttributes(key));
+    const box = document.getElementById('graph').getBoundingClientRect();
+    return { x: point.x + box.left, y: point.y + box.top };
   }, node);
+  // Sigma treats even clicks on different nodes within its timeout as a zoom.
+  await page.waitForFunction(() => window.__PERSTATE_VIEW__.renderer.getMouseCaptor().clicks === 0);
+  await page.mouse.click(x, y);
   await page.locator('#preview.visible').waitFor();
   return page.evaluate(() => ({
     title: document.getElementById('preview-title').textContent,
@@ -219,6 +246,11 @@ async function assertSmallInteractions(page) {
 
   const prototype = await selectNode(page, '__proto__');
   assert.match(prototype.text, /PROTO CONTENT MUST REMAIN OWN DATA/);
+  assert.match((await selectNode(page, '~__proto__')).text, /DISTINCT PREFIX CONTENT/);
+  assert.match((await selectNode(page, 'constructor')).text, /CONSTRUCTOR CONTENT/);
+  await selectNode(page, 'alpha');
+  await page.getByRole('button', { name: 'self-loop' }).click();
+  assert.match(await page.locator('#preview-content').textContent(), /SELF LOOP CONTENT/);
 
   const selectedEdge = 'entities/alpha/links/to-unicode-b.md';
   await page.evaluate((edgeId) => {
@@ -237,6 +269,8 @@ async function assertSmallInteractions(page) {
   assert.match(edgePreview.selectedText, /parallel-b/);
   assert.match(edgePreview.text, /PARALLEL EDGE B 你好/);
   assert.equal(edgePreview.unsafeElements, 0);
+  await page.getByRole('button', { name: 'parallel-a' }).click();
+  assert.match(await page.locator('#preview-content').textContent(), /PARALLEL EDGE A/);
 
   const selectedReducers = await reducerSnapshot();
   assert.notDeepEqual(selectedReducers, baselineReducers);
@@ -253,6 +287,34 @@ async function assertSmallInteractions(page) {
   assert.deepEqual(await reducerSnapshot(), baselineReducers);
   const injected = await page.evaluate(() => Object.prototype.hasOwnProperty.call(globalThis, '__PERSTATE_INJECTED__'));
   assert.equal(injected, false);
+}
+
+async function assertVisibleFailures(browser, htmlPath) {
+  const brokenPath = path.join(path.dirname(htmlPath), 'truncated.html');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  fs.writeFileSync(brokenPath, html.replace(/(id="graph-data">)[\s\S]*?<\/script>/, '$1ew==</script>'));
+  for (const stage of ['data', 'webgl', 'dependency']) {
+    const page = await browser.newPage();
+    await page.route('https://esm.sh/**', (route) => route.abort());
+    if (stage === 'webgl') {
+      await page.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null; });
+    }
+    await page.goto(pathToFileURL(stage === 'data' ? brokenPath : htmlPath).href);
+    await page.locator('#status.error').waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('#status').getAttribute('data-stage'), stage);
+    const failure = await page.evaluate(async () => {
+      const view = window.__PERSTATE_VIEW__;
+      return {
+        stage: await view.ready.then(() => 'unexpected success', (error) => error.stage),
+        message: view.stats.error,
+        started: Boolean(view.renderer),
+      };
+    });
+    assert.equal(failure.stage, stage);
+    assert.ok(failure.message.startsWith(`${stage}: `));
+    assert.equal(failure.started, false);
+    await page.close();
+  }
 }
 
 async function runFixture(browser, rendered, timeout) {
@@ -286,7 +348,10 @@ async function runFixture(browser, rendered, timeout) {
   assert.equal(snapshot.stats.partial, false);
   assert.equal(snapshot.stats.error, null);
   assert.ok(Number.isFinite(snapshot.stats.layoutMs));
-  assert.equal(snapshot.stats.overlapPairs, 0);
+  assert.deepEqual(snapshot.prototypeKeys, []);
+  assert.equal(snapshot.visibleDots, expectedNodes.length);
+  assert.equal(snapshot.stats.overlapPairs, snapshot.overlaps);
+  assert.equal(snapshot.overlaps, 0);
   assert.equal(snapshot.statusHidden, true);
 
   if (rendered.expected.name === 'small') await assertSmallInteractions(page);
@@ -296,6 +361,7 @@ async function runFixture(browser, rendered, timeout) {
   assert.deepEqual(diagnostics.requestFailed, [], `requestfailed:\n${diagnostics.requestFailed.join('\n')}`);
 
   await context.close();
+  if (rendered.expected.name === 'small') await assertVisibleFailures(browser, rendered.htmlPath);
   return {
     fixture: rendered.expected.name,
     url: pathToFileURL(rendered.htmlPath).href,

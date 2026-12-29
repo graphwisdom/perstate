@@ -296,8 +296,8 @@ init_fixture_repo "$GRAPH" test
 echo "2. 搜索召回率测试..."
 BEACON_RESULT=$(HOME="$TEST_HOME" bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
   --worktree "$GRAPH" --session-id test "SEARCHBEACON" --limit 50)
-BEACON_FOUND=$(printf '%s\n' "$BEACON_RESULT" | count_substring "SEARCHBEACON")
-assert_ge "搜索找到 SEARCHBEACON 标记" 5 "$BEACON_FOUND"
+BEACON_FOUND=$(printf '%s\n' "$BEACON_RESULT" | count_substring "SEARCHBEACON-")
+assert_eq "搜索找到 SEARCHBEACON 标记" 5 "$BEACON_FOUND"
 
 echo "3. 普通关键词搜索测试..."
 BENCH_RESULT=$(HOME="$TEST_HOME" bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
@@ -382,6 +382,65 @@ PAYLOAD_SUMMARY=$(python3 "$TMP_DIR/validate_payloads.py" \
   "$TMP_DIR/synthetic-payload.json" "$TMP_DIR/rich-payload.json" "$RICH_HTML")
 assert_nonempty "nodes/edges/contents 与安全 fixture 契约全部通过" "$PAYLOAD_SUMMARY"
 echo "  payload: $PAYLOAD_SUMMARY"
+
+echo "9. 确定性截断、特殊路径和失败时保留已有输出..."
+python3 - "$TMP_DIR" "$PERSTATE_SCRIPTS/perstate-view.sh" <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+view = sys.argv[2]
+graph = root / 'rich-graph'
+output = root / 'relative output.html'
+
+def render(nodes='4', edges='5', error=None, target=output):
+    result = subprocess.run(
+        ['bash', view, '--worktree', graph, '--session-id', 'limits', '--no-open', '--output', target.name],
+        cwd=root, capture_output=True, text=True,
+        env=dict(os.environ, PERSTATE_VIEW_MAX_NODES=nodes, PERSTATE_VIEW_MAX_EDGES=edges),
+    )
+    if error:
+        assert result.returncode and error in result.stderr, result
+        return
+    assert result.returncode == 0, result.stderr
+    assert output.stat().st_mode & 0o777 == 0o600
+    return json.loads(subprocess.check_output([sys.executable, root / 'extract_payload.py', output]))
+
+assert render()['meta']['partial'] is False  # exact limits, plus a dangling edge
+payload = render(nodes='002')
+assert [n['id'] for n in payload['nodes']] == ['alpha', 'injection']
+assert payload['meta']['partial'] is True
+assert payload['meta']['edges'] == dict(scanned=6, rendered=1, skipped=5, dangling=1, limited=4)
+assert set(payload['contents']['nodes']) == {'alpha', 'injection'}
+assert list(payload['contents']['edges']) == ['entities/alpha/links/self.md']
+assert render(edges='2')['meta']['edges'] == dict(scanned=6, rendered=2, skipped=4, dangling=1, limited=3)
+
+before = output.read_bytes()
+render(nodes='00', error='PERSTATE_VIEW_MAX_NODES')
+render(edges='-1', error='PERSTATE_VIEW_MAX_EDGES')
+render(target=graph, error='输出路径不能是目录')
+invalid = graph / 'entities' / 'zzz' / 'entity.md'
+invalid.parent.mkdir()
+invalid.write_text('---\nid: alpha\n---\n')
+render(nodes='1', error='重复 node id')
+invalid.write_text('---\nid: " "\n---\n')
+render(nodes='1', error='empty node id')
+assert output.read_bytes() == before and not list(root.glob('.perstate-view.*'))
+
+graph = root / 'empty'
+graph.mkdir()
+empty = render()
+assert empty['nodes'] == empty['edges'] == [] and not empty['meta']['partial']
+entity = graph / 'entities' / 'a %0A\nfolder' / 'entity.md'
+entity.parent.mkdir(parents=True)
+body = '---\r\nid: "0"\r\n---\r\n"quoted" \\path\t\x01\x7f\n你好\nid: not-frontmatter\n'
+entity.write_bytes(body.encode())
+assert render()['contents']['nodes'] == {'0': body}
+PY
+pass "上限、空图、特殊字符、输出权限、重复与空 ID 校验通过"
 
 echo ""
 echo "===================="

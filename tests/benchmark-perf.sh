@@ -24,28 +24,24 @@ if [ "${#SCALES[@]}" -eq 0 ]; then
   SCALES=(100 1000 5000)
 fi
 
-RESULTS_FILE="$(mktemp)"
+BENCH_ROOT=$(mktemp -d)
+trap 'rm -rf "$BENCH_ROOT"' EXIT
+# search/info 会写入 ~/.perstate/.index，基准不得读写真实用户的索引。
+export HOME="$BENCH_ROOT/home"
+mkdir -p "$HOME"
+RESULTS_FILE="$BENCH_ROOT/results.json"
 printf '{"benchmarks":[' > "$RESULTS_FILE"
 FIRST=1
-trap 'rm -f "$RESULTS_FILE"' EXIT
 
-now_seconds() {
-  python3 -c 'import time; print(time.perf_counter())'
-}
-
-elapsed_seconds() {
-  python3 - "$1" "$2" <<'PY'
-import sys
-print(f"{float(sys.argv[2]) - float(sys.argv[1]):.3f}")
-PY
-}
-
+# macOS Python < 3.10 的 perf_counter 起点是进程私有的，必须在同一进程内计时。
 bench_time() {
-  local start end
-  start=$(now_seconds)
-  "$@" >/dev/null 2>&1
-  end=$(now_seconds)
-  elapsed_seconds "$start" "$end"
+  python3 -c '
+import subprocess, sys, time
+with open(sys.argv[1], "wb") as output:
+    start = time.perf_counter()
+    subprocess.run(sys.argv[2:], stdout=output, check=True)
+    print(f"{time.perf_counter() - start:.6f}")
+' "$@"
 }
 
 decode_view_nodes() {
@@ -77,11 +73,10 @@ PY
 run_scale() {
   local scale="$1"
   local tmp_dir graph_dir entity_count relation_count
-  local search_time beacon_start beacon_result beacon_end beacon_search_time
-  local beacon_found beacon_expected info_time view_time view_nodes
-  local save_start save_end save_time recall
+  local search_time beacon_search_time beacon_found beacon_expected
+  local info_time view_time view_nodes save_time recall
 
-  tmp_dir=$(mktemp -d)
+  tmp_dir=$(mktemp -d "$BENCH_ROOT/scale.XXXXXXXX")
   graph_dir="$tmp_dir/graph-$scale"
 
   echo "  生成 $scale 实体的合成图谱..." >&2
@@ -101,30 +96,28 @@ run_scale() {
   echo "  实体=$entity_count 关系=$relation_count" >&2
 
   echo "  [bench] search..." >&2
-  search_time=$(bench_time bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
+  search_time=$(bench_time /dev/null bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
     --worktree "$graph_dir" --session-id bench "benchmark" --limit 20)
 
   echo "  [bench] search beacon..." >&2
-  beacon_start=$(now_seconds)
-  beacon_result=$(bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
-    --worktree "$graph_dir" --session-id bench "SEARCHBEACON" --limit 500)
-  beacon_end=$(now_seconds)
-  beacon_search_time=$(elapsed_seconds "$beacon_start" "$beacon_end")
-  beacon_found=$(printf '%s\n' "$beacon_result" | awk 'index($0, "SEARCHBEACON") { count++ } END { print count + 0 }')
   beacon_expected=$((scale / 10))
+  beacon_search_time=$(bench_time "$tmp_dir/beacons.txt" bash "$PERSTATE_SCRIPTS/perstate-search.sh" \
+    --worktree "$graph_dir" --session-id bench "SEARCHBEACON" --limit "$scale")
+  beacon_found=$(awk '/^[[:space:]]*SEARCHBEACON-[0-9]+ / { seen[$1]=1 } END { for (id in seen) count++; print count + 0 }' "$tmp_dir/beacons.txt")
 
   echo "  [bench] info..." >&2
-  info_time=$(bench_time bash "$PERSTATE_SCRIPTS/perstate-info.sh" \
+  info_time=$(bench_time /dev/null bash "$PERSTATE_SCRIPTS/perstate-info.sh" \
     --worktree "$graph_dir" --session-id bench)
 
   echo "  [bench] view..." >&2
-  view_time=$(bench_time bash "$PERSTATE_SCRIPTS/perstate-view.sh" \
+  view_time=$(bench_time /dev/null bash "$PERSTATE_SCRIPTS/perstate-view.sh" \
     --worktree "$graph_dir" --session-id bench \
     --output "$tmp_dir/view-$scale.html" --no-open)
   view_nodes=$(decode_view_nodes "$tmp_dir/view-$scale.html")
 
   echo "  [bench] save (local commit only, no network)..." >&2
-  save_start=$(now_seconds)
+  save_time=$(bench_time /dev/null bash -eu -s -- "$graph_dir" <<'SAVE'
+  graph_dir=$1
   mkdir -p "$graph_dir/entities/bench-test-entity/depends-on"
   cat > "$graph_dir/entities/bench-test-entity/entity.md" <<'EOF'
 ---
@@ -147,13 +140,10 @@ valid_until: null
 ## Insight
 Benchmark test relation.
 EOF
-  (
-    cd "$graph_dir"
-    git add -A
-    git commit -m "bench: save test" >/dev/null
+  git -C "$graph_dir" add -A
+  git -C "$graph_dir" commit -m "bench: save test"
+SAVE
   )
-  save_end=$(now_seconds)
-  save_time=$(elapsed_seconds "$save_start" "$save_end")
 
   recall="1.0"
   if [ "$beacon_expected" -gt 0 ]; then

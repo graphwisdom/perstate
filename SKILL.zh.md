@@ -295,12 +295,12 @@ grep -rl "valid_until: null" entities/X/depends-on/
 **view**：生成只读、仅 Sigma 的 HTML 图谱，并在内部以读模式调用 `prepare.sh`。
 
 View 生产契约：
-- **运行时依赖**：本地生成器使用 Bash 以及 `awk`、`find`、`sort`、`xargs`、`base64`，不需要本地 Node 包或图运行时。生成的 `file://` 页面需要支持 WebGL 的浏览器，并能联网访问 `https://esm.sh`；页面以 `target=es2020` 导入固定版本的 `sigma@3.0.3`、`sigma@3.0.3/rendering`、`graphology@0.25.4`、`graphology-layout-forceatlas2@0.10.1`。没有 vis-network 或其他渲染器回退。
+- **运行时依赖**：本地生成器使用 Bash 以及 `awk`、`find`、`sort`、`xargs`、`base64`，不需要本地 Node 包或图运行时。生成的 `file://` 页面需要支持 WebGL 的浏览器，并能联网访问 `https://esm.sh`；页面以 `target=es2020` 导入固定版本的 `sigma@3.0.3`、`sigma@3.0.3/rendering`、`graphology@0.25.4`，仅在布局需要时加载 `graphology-layout-forceatlas2@0.10.1`。没有 vis-network 或其他渲染器回退。
 - **上限与计数**：默认最多渲染 50,000 个节点和 250,000 条边，可用正整数 `PERSTATE_VIEW_MAX_NODES` / `PERSTATE_VIEW_MAX_EDGES` 覆盖。脚本仍按确定性路径顺序扫描所有节点 frontmatter 与关系文件。`skipped = scanned - rendered`；dangling 边会跳过并报告，因节点/边上限排除的边计为 `limited`。仅在超过节点上限或至少存在一条 limited 边时，`partial=true`。
-- **布局**：2–10,000 个节点且至少有一条边时，从稳定初始坐标执行分档、固定迭代次数的 ForceAtlas2；单节点或无边图保留这些稳定坐标。超过 10,000 个节点时使用确定性 sunflower。所有路径都会执行确定性的空间哈希碰撞分离，并暴露残留重叠计数。
+- **布局**：2–10,000 个节点且至少有一条边时，从稳定初始坐标执行分档、固定迭代次数的 ForceAtlas2；单节点或无边图保留这些稳定坐标。超过 10,000 个节点时使用确定性 sunflower。所有路径都会执行确定性的空间哈希碰撞分离，按首帧屏幕坐标和节点半径统计重叠对数（`stats.overlapPairs`），不随缩放更新。
 - **预览与失败**：仓库内容通过 `textContent` 解析为受限 Markdown DOM，绝不作为原始 HTML 注入。可见加载状态覆盖解码、依赖加载、布局与 Sigma 启动；数据、依赖、布局、WebGL、超时和首帧错误会保持可见，绝不触发其他渲染器。浏览器自动化可等待 `window.__PERSTATE_VIEW__.ready` 并读取只读统计。
-- **自动化与测试**：默认会打开 HTML；测试、CI 或只测生成阶段时传 `--no-open`。`tests/test-correctness.sh` 验证 shell 行为与 inert Base64 payload/安全 fixtures，不承诺固定断言数。执行 `npm ci`、`npm run install:view-browser` 后，`npm run test:view-smoke` 检查 Sigma `file://` 成功路径、安全预览/交互、ready/stats 与碰撞结果；`npm run test:view-gate` 执行确定性的 2,208 节点 gate。`tests/benchmark-perf.sh` 只测 shell 侧扫描与 HTML 生成，`tests/view-render-bench.mjs` 则单独报告直到 `window.__PERSTATE_VIEW__.ready` 的浏览器端到端与布局耗时分位数。Node/Playwright/Chromium 只属于开发和 CI 依赖，不是 `/perstate view` 运行时依赖。
-- **CI 范围**：`.github/workflows/ci.yml` 对推送到 `master`/`main` 及目标为这些分支的 pull request 运行；只修改 `README*.md` 和/或 `LICENSE` 时忽略。CI 检查 shell/测试模块语法、正确性、2,208 节点的 Playwright Chromium `file://` smoke，以及 100/1,000 实体基准。它强制 search `< 10s`、本地 save `< 60s` 和这些基准规模下渲染节点数完整，但不设置浏览器渲染延迟 SLA。
+- **自动化与测试**：默认会打开 HTML；测试、CI 或只测生成阶段时传 `--no-open`。`tests/test-correctness.sh` 验证 shell 行为与 inert Base64 payload/安全 fixtures，不承诺固定断言数。执行 `npm ci`、`npm run install:view-browser` 后，`npm run test:view-smoke` 检查 Sigma `file://` 加载、真实点击、平行边与自环预览，以及截断数据、无 WebGL、依赖断网的报错；`npm run test:view-gate` 执行确定性的 2,208 节点 gate。`tests/benchmark-perf.sh` 只测 shell 侧扫描与 HTML 生成，`tests/view-render-bench.mjs` 则单独报告直到 `window.__PERSTATE_VIEW__.ready` 的浏览器端到端与布局耗时分位数。Node/Playwright/Chromium 只属于开发和 CI 依赖，不是 `/perstate view` 运行时依赖。
+- **CI 范围**：`.github/workflows/ci.yml` 对推送到 `master`/`main` 及目标为这些分支的 pull request 运行；只修改 `README*.md` 和/或 `LICENSE` 时忽略。CI 检查 shell/测试模块语法、正确性、小图交互与 2,208 节点的 Playwright Chromium `file://` 测试，以及 100/1,000 实体基准。它强制 search `< 10s`、本地 save `< 60s`、耗时为正、标记召回与渲染节点数完整，但不设置浏览器渲染延迟 SLA。
 
 **fork `<name>`**：基于当前分支 fork 新分支并重新绑定。脚本自动完成：读当前绑定 → 创建新分支 → 建 worktree → 更新 session 绑定 → 推送远程。fork 后后续写入作用于新分支，原分支记忆完整保留。
 
