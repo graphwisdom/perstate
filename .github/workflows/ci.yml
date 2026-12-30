@@ -30,7 +30,7 @@ jobs:
       - name: Check all scripts for syntax errors
         run: |
           set -euo pipefail
-          for script in scripts/*.sh tests/*.sh; do
+          for script in scripts/*.sh scripts/*.bash tests/*.sh; do
             bash -n "$script"
             echo "OK: $script"
           done
@@ -50,6 +50,13 @@ jobs:
           bash tests/test-correctness.sh
       - name: Check ClawHub install without executable bits
         run: bash tests/test-clawhub-install.sh
+      - name: Check repository, session, search and cleanup boundaries
+        run: |
+          set -euo pipefail
+          bash tests/test-safe-sessions.sh
+          bash tests/test-safe-write.sh
+          bash tests/test-safe-search.sh
+          bash tests/test-safe-prune.sh
 
   browser-smoke:
     name: Playwright Chromium file Smoke

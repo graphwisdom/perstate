@@ -184,7 +184,10 @@ async function renderFixture(root, fixture) {
     '--output', htmlPath,
     ...(['small', 'gate'].includes(fixture.name) ? ['--no-clusters'] : []),
     '--no-open',
-  ], { maxBuffer: 10 * 1024 * 1024 });
+  ], {
+    env: { ...process.env, HOME: root, PERSTATE_OFFLINE_ROOT: graphDir, GIT_ALLOW_PROTOCOL: 'file' },
+    maxBuffer: 10 * 1024 * 1024,
+  });
   return { graphDir, htmlPath, expected };
 }
 
