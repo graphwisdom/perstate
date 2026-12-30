@@ -27,7 +27,7 @@ fi
 BENCH_ROOT=$(mktemp -d)
 trap 'rm -rf "$BENCH_ROOT"' EXIT
 # search/info 会写入 ~/.perstate/.index，基准不得读写真实用户的索引。
-export HOME="$BENCH_ROOT/home"
+export HOME="$BENCH_ROOT/home" PERSTATE_OFFLINE_ROOT="$BENCH_ROOT" GIT_ALLOW_PROTOCOL=file
 mkdir -p "$HOME"
 RESULTS_FILE="$BENCH_ROOT/results.json"
 printf '{"benchmarks":[' > "$RESULTS_FILE"

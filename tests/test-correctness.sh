@@ -14,6 +14,7 @@ FAIL=0
 TMP_DIR=$(mktemp -d)
 TEST_HOME="$TMP_DIR/home"
 mkdir -p "$TEST_HOME"
+export HOME="$TEST_HOME" PERSTATE_OFFLINE_ROOT="$TMP_DIR" GIT_ALLOW_PROTOCOL=file
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 pass() {
